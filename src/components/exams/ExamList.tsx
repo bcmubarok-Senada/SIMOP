@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { storageService } from '../../services/storage';
 import { Exam, ExamType, ExamStatus } from '../../types';
@@ -12,12 +12,16 @@ import { Modal } from '../ui/Modal';
 import { ExamRunner } from './ExamRunner';
 
 export const ExamList: React.FC = () => {
-  const { currentUser, addToast, refreshData, setCurrentRoute } = useAuth();
+  const { currentUser, addToast, refreshData, setCurrentRoute, dataVersion } = useAuth();
   const isAdmin = currentUser ? isAdminRole(currentUser.role) : false;
 
   const [exams, setExams] = useState<Exam[]>(() => storageService.getExams());
-  const allQuestions = storageService.getQuestions();
-  const submissions = storageService.getExamSubmissions();
+  useEffect(() => {
+    setExams(storageService.getExams());
+  }, [dataVersion]);
+
+  const allQuestions = useMemo(() => storageService.getQuestions(), [dataVersion]);
+  const submissions = useMemo(() => storageService.getExamSubmissions(), [dataVersion]);
 
   // Active exam taking state & pre-registration (Requirement #5)
   const [activeRunningExam, setActiveRunningExam] = useState<Exam | null>(null);

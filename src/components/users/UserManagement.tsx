@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { storageService } from '../../services/storage';
 import { User, RoleType, UserStatus } from '../../types';
@@ -13,13 +13,18 @@ import {
 import { Modal } from '../ui/Modal';
 
 export const UserManagement: React.FC = () => {
-  const { currentUser, addToast, refreshData } = useAuth();
+  const { currentUser, addToast, refreshData, dataVersion } = useAuth();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const formAvatarInputRef = useRef<HTMLInputElement>(null);
   const detailAvatarInputRef = useRef<HTMLInputElement>(null);
   const [users, setUsers] = useState<User[]>(() => storageService.getUsers());
   const [teams, setTeams] = useState(() => storageService.getTeams());
   const [isImporting, setIsImporting] = useState(false);
+
+  useEffect(() => {
+    setUsers(storageService.getUsers());
+    setTeams(storageService.getTeams());
+  }, [dataVersion]);
 
   // Search & Filters
   const [searchQuery, setSearchQuery] = useState('');

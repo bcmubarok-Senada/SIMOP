@@ -16,7 +16,7 @@ interface SidebarProps {
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
-  const { currentUser, currentRoute, setCurrentRoute } = useAuth();
+  const { currentUser, currentRoute, setCurrentRoute, dataVersion } = useAuth();
 
   const isAdmin = currentUser ? isAdminRole(currentUser.role) : false;
   const isPublic = !currentUser;
@@ -35,10 +35,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
       ).length;
     }
     return list.filter(a => a.userId === currentUser.id).length;
-  }, [currentUser]);
+  }, [currentUser, dataVersion]);
 
   // Active exams count
-  const activeExams = storageService.getExams().filter(e => e.status === 'Aktif').length;
+  const activeExams = useMemo(
+    () => storageService.getExams().filter(e => e.status === 'Aktif').length,
+    [dataVersion]
+  );
 
   const handleNav = (route: string) => {
     setCurrentRoute(route);

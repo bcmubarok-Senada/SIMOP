@@ -11,16 +11,16 @@ import {
 } from 'lucide-react';
 
 export const ReportsPage: React.FC = () => {
-  const { currentUser, addToast } = useAuth();
+  const { currentUser, addToast, dataVersion } = useAuth();
 
   const [year, setYear] = useState(() => new Date().getFullYear());
   const [month, setMonth] = useState(() => new Date().getMonth()); // 0-indexed
 
-  const users = storageService.getUsers();
-  const schedules = storageService.getSchedules();
-  const senadaAssignments = storageService.getSenadaAssignments();
-  const submissions = storageService.getExamSubmissions();
-  const teams = storageService.getTeams();
+  const users = useMemo(() => storageService.getUsers(), [dataVersion]);
+  const schedules = useMemo(() => storageService.getSchedules(), [dataVersion]);
+  const senadaAssignments = useMemo(() => storageService.getSenadaAssignments(), [dataVersion]);
+  const submissions = useMemo(() => storageService.getExamSubmissions(), [dataVersion]);
+  const teams = useMemo(() => storageService.getTeams(), [dataVersion]);
 
   // Statistics calculation for the selected month
   const monthStats = useMemo(() => {

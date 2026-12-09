@@ -10,7 +10,7 @@ import { Modal } from '../ui/Modal';
 import { SHIFT_DEFINITIONS, SENADA_CATEGORIES } from '../../utils/constants';
 
 export const AdminDashboard: React.FC = () => {
-  const { setCurrentRoute, currentUser, addToast, refreshData } = useAuth();
+  const { setCurrentRoute, currentUser, addToast, refreshData, dataVersion } = useAuth();
   const [tlScheduleOffset, setTlScheduleOffset] = useState(0);
   const [editingTlCell, setEditingTlCell] = useState<{
     userId: string;
@@ -20,16 +20,16 @@ export const AdminDashboard: React.FC = () => {
   } | null>(null);
   const [selectedShiftForEdit, setSelectedShiftForEdit] = useState<string>('P1');
 
-  const users = storageService.getUsers();
-  const teams = storageService.getTeams().filter(t => t.type === 'PETUGAS');
-  const schedules = storageService.getSchedules();
-  const approvals = storageService.getApprovals();
-  const exams = storageService.getExams();
-  const submissions = storageService.getExamSubmissions();
-  const requirements = storageService.getShiftRequirements();
-  const senadaAssignments = storageService.getSenadaAssignments();
-  const notifications = storageService.getNotifications();
-  const shiftDefinitions = storageService.getShiftDefinitions();
+  const users = useMemo(() => storageService.getUsers(), [dataVersion]);
+  const teams = useMemo(() => storageService.getTeams().filter(t => t.type === 'PETUGAS'), [dataVersion]);
+  const schedules = useMemo(() => storageService.getSchedules(), [dataVersion]);
+  const approvals = useMemo(() => storageService.getApprovals(), [dataVersion]);
+  const exams = useMemo(() => storageService.getExams(), [dataVersion]);
+  const submissions = useMemo(() => storageService.getExamSubmissions(), [dataVersion]);
+  const requirements = useMemo(() => storageService.getShiftRequirements(), [dataVersion]);
+  const senadaAssignments = useMemo(() => storageService.getSenadaAssignments(), [dataVersion]);
+  const notifications = useMemo(() => storageService.getNotifications(), [dataVersion]);
+  const shiftDefinitions = useMemo(() => storageService.getShiftDefinitions(), [dataVersion]);
 
   // Metrics
   const totalUsers = users.length;

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { storageService, initializeDatabase } from '../../services/storage';
 import { ShiftMeta } from '../../types';
@@ -29,12 +29,15 @@ const COLOR_PRESETS = [
 ];
 
 export const SettingsPage: React.FC = () => {
-  const { currentUser, addToast, refreshData } = useAuth();
+  const { currentUser, addToast, refreshData, dataVersion } = useAuth();
 
   // Shift definitions state
   const [shiftDefs, setShiftDefs] = useState<Record<string, ShiftMeta>>(() =>
     storageService.getShiftDefinitions()
   );
+  useEffect(() => {
+    setShiftDefs(storageService.getShiftDefinitions());
+  }, [dataVersion]);
 
   // Search and Category filters
   const [searchTerm, setSearchTerm] = useState('');

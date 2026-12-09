@@ -10,7 +10,7 @@ import {
 import { Modal } from '../ui/Modal';
 
 export const ApprovalManagement: React.FC = () => {
-  const { currentUser, addToast, refreshData } = useAuth();
+  const { currentUser, addToast, refreshData, dataVersion } = useAuth();
   const isAdmin = currentUser ? isAdminRole(currentUser.role) : false;
   const isKoordinator = currentUser?.role === 'KOORDINATOR';
   const isTL = currentUser ? isTLRole(currentUser.role) : false;
@@ -18,8 +18,12 @@ export const ApprovalManagement: React.FC = () => {
   const [approvals, setApprovals] = useState<ApprovalRequest[]>(() =>
     storageService.getApprovals()
   );
-  const allUsers = storageService.getUsers();
-  const schedules = storageService.getSchedules();
+  useEffect(() => {
+    setApprovals(storageService.getApprovals());
+  }, [dataVersion]);
+
+  const allUsers = useMemo(() => storageService.getUsers(), [dataVersion]);
+  const schedules = useMemo(() => storageService.getSchedules(), [dataVersion]);
 
   // TL users list
   const tlUsersList = useMemo(() => {

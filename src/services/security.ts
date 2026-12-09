@@ -25,11 +25,17 @@ export const securityService = {
    */
   sanitizeInput: (input: string): string => {
     if (typeof input !== 'string') return '';
-    return input
+    const trimmed = input.trim();
+    // Preserve safe base64 attachments (avatars, PDF, PPT) while blocking dangerous data URIs
+    const isSafeDataUri = /^data:(image\/(png|jpeg|jpg|webp|gif)|application\/(pdf|vnd\.ms-powerpoint|vnd\.openxmlformats-officedocument\.presentationml\.presentation));base64,[A-Za-z0-9+/=]+$/i.test(trimmed);
+    if (isSafeDataUri) {
+      return trimmed;
+    }
+    return trimmed
       .replace(/[<>]/g, '') // Hapus tag HTML
       .replace(/javascript:/gi, '')
       .replace(/on\w+=/gi, '') // Hapus inline event handlers (onerror=, onclick=)
-      .replace(/data:/gi, '')
+      .replace(/data:\s*(text|application\/javascript|image\/svg)/gi, '')
       .trim();
   },
 

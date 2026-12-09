@@ -12,7 +12,7 @@ import {
 import * as XLSX from 'xlsx';
 
 export const AuditLogPage: React.FC = () => {
-  const { currentUser, addToast } = useAuth();
+  const { currentUser, addToast, dataVersion } = useAuth();
   const [logs, setLogs] = useState<AuditLog[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
@@ -33,7 +33,7 @@ export const AuditLogPage: React.FC = () => {
 
   useEffect(() => {
     loadLogs();
-  }, []);
+  }, [dataVersion]);
 
   const isMaster = isMasterRole(currentUser?.role || '');
 

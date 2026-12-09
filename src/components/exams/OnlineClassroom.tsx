@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { storageService } from '../../services/storage';
 import { ClassroomMaterial, ClassroomDiscussion, Question } from '../../types';
@@ -12,7 +12,7 @@ import {
 import { Modal } from '../ui/Modal';
 
 export const OnlineClassroom: React.FC = () => {
-  const { currentUser, addToast, refreshData, setCurrentRoute } = useAuth();
+  const { currentUser, addToast, refreshData, setCurrentRoute, dataVersion } = useAuth();
   const isAdmin = currentUser ? isAdminRole(currentUser.role) : false;
   const isQa = currentUser?.role === 'QA';
   const canUploadMaterial = isAdmin || isQa || currentUser?.role === 'TL';
@@ -25,7 +25,12 @@ export const OnlineClassroom: React.FC = () => {
   const [discussions, setDiscussions] = useState<ClassroomDiscussion[]>(() =>
     storageService.getClassroomDiscussions()
   );
-  const questions = storageService.getQuestions();
+  useEffect(() => {
+    setMaterials(storageService.getClassroomMaterials());
+    setDiscussions(storageService.getClassroomDiscussions());
+  }, [dataVersion]);
+
+  const questions = useMemo(() => storageService.getQuestions(), [dataVersion]);
 
   // Search & Filters
   const [materialSearch, setMaterialSearch] = useState('');

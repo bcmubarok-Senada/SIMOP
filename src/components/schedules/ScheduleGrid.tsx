@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { storageService } from '../../services/storage';
 import {
@@ -23,7 +23,7 @@ import { ScheduleHistoryModal } from './ScheduleHistoryModal';
 import { AdminLoginModal } from '../auth/AdminLoginModal';
 
 export const ScheduleGrid: React.FC = () => {
-  const { currentUser, addToast, refreshData } = useAuth();
+  const { currentUser, addToast, refreshData, dataVersion } = useAuth();
   const isAdmin = currentUser ? isAdminRole(currentUser.role) : false;
   const [isHistoryModalOpen, setIsHistoryModalOpen] = useState(false);
   const [isAdminLoginModalOpen, setIsAdminLoginModalOpen] = useState(false);
@@ -63,6 +63,9 @@ export const ScheduleGrid: React.FC = () => {
   const [requirementsState, setRequirementsState] = useState<ShiftRequirement[]>(() =>
     storageService.getShiftRequirements()
   );
+  useEffect(() => {
+    setRequirementsState(storageService.getShiftRequirements());
+  }, [dataVersion]);
 
   // Custom Shift input modal state
   const [isCustomShiftModalOpen, setIsCustomShiftModalOpen] = useState(false);
@@ -75,12 +78,12 @@ export const ScheduleGrid: React.FC = () => {
   const [importPreview, setImportPreview] = useState<any | null>(null);
   const [isImporting, setIsImporting] = useState(false);
 
-  // Data from storage
-  const allUsers = storageService.getUsers();
-  const allTeams = storageService.getTeams();
-  const schedules = storageService.getSchedules();
-  const baselineSchedules = storageService.getBaselineSchedules();
-  const shiftDefinitions = storageService.getShiftDefinitions();
+  // Data from storage (live synced via dataVersion)
+  const allUsers = useMemo(() => storageService.getUsers(), [dataVersion]);
+  const allTeams = useMemo(() => storageService.getTeams(), [dataVersion]);
+  const schedules = useMemo(() => storageService.getSchedules(), [dataVersion]);
+  const baselineSchedules = useMemo(() => storageService.getBaselineSchedules(), [dataVersion]);
+  const shiftDefinitions = useMemo(() => storageService.getShiftDefinitions(), [dataVersion]);
 
   // Days in selected month
   const daysInMonth = useMemo(() => {
@@ -316,7 +319,7 @@ export const ScheduleGrid: React.FC = () => {
   };
 
   // Shift requirements calculation per day or monthly average
-  const shiftRequirements = storageService.getShiftRequirements();
+  const shiftRequirements = useMemo(() => storageService.getShiftRequirements(), [dataVersion]);
   const coreShifts = ['P1', 'P2', 'P3', 'P4', 'P5'];
 
   // Calculate actual person count per shift for today

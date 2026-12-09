@@ -9,12 +9,12 @@ import {
 import { exportLeaderboardToExcel } from '../../services/excel';
 
 export const Leaderboard: React.FC = () => {
-  const { currentUser, setCurrentRoute, addToast } = useAuth();
+  const { currentUser, setCurrentRoute, addToast, dataVersion } = useAuth();
 
-  const exams = storageService.getExams();
-  const submissions = storageService.getExamSubmissions();
-  const allUsers = storageService.getUsers();
-  const allTeams = storageService.getTeams();
+  const exams = useMemo(() => storageService.getExams(), [dataVersion]);
+  const submissions = useMemo(() => storageService.getExamSubmissions(), [dataVersion]);
+  const allUsers = useMemo(() => storageService.getUsers(), [dataVersion]);
+  const allTeams = useMemo(() => storageService.getTeams(), [dataVersion]);
 
   const [selectedExamId, setSelectedExamId] = useState<string>('ALL');
   const [selectedTeamFilter, setSelectedTeamFilter] = useState<string>('ALL');

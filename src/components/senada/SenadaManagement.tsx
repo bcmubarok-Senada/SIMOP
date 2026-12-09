@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { storageService } from '../../services/storage';
 import { SenadaAssignment, SenadaCategory, User } from '../../types';
@@ -18,7 +18,7 @@ import { Modal } from '../ui/Modal';
 import { AdminLoginModal } from '../auth/AdminLoginModal';
 
 export const SenadaManagement: React.FC = () => {
-  const { currentUser, addToast, refreshData } = useAuth();
+  const { currentUser, addToast, refreshData, dataVersion } = useAuth();
   const isAdmin = currentUser ? isAdminRole(currentUser.role) : false;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isImporting, setIsImporting] = useState(false);
@@ -58,13 +58,23 @@ export const SenadaManagement: React.FC = () => {
   const [bulkTeamId, setBulkTeamId] = useState('ALL');
   const [bulkTargetCategory, setBulkTargetCategory] = useState<SenadaCategory>('PM');
 
-  // Storage Data
-  const allUsers = storageService.getUsers().filter(u => u.role === 'PETUGAS' && u.status === 'Aktif');
-  const allTeams = storageService.getTeams().filter(t => t.type === 'PETUGAS');
-  const schedules = storageService.getSchedules();
+  // Storage Data (synced live via dataVersion)
+  const allUsers = useMemo(
+    () => storageService.getUsers().filter(u => u.role === 'PETUGAS' && u.status === 'Aktif'),
+    [dataVersion]
+  );
+  const allTeams = useMemo(
+    () => storageService.getTeams().filter(t => t.type === 'PETUGAS'),
+    [dataVersion]
+  );
+  const schedules = useMemo(() => storageService.getSchedules(), [dataVersion]);
   const [assignments, setAssignments] = useState<SenadaAssignment[]>(() =>
     storageService.getSenadaAssignments()
   );
+
+  useEffect(() => {
+    setAssignments(storageService.getSenadaAssignments());
+  }, [dataVersion]);
 
   const reloadData = () => {
     setAssignments(storageService.getSenadaAssignments());

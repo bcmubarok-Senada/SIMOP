@@ -1,16 +1,17 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { storageService } from '../../services/storage';
-import { MONTH_NAMES_ID, DAY_NAMES_ID } from '../../utils/constants';
+import { MONTH_NAMES_ID, DAY_NAMES_ID, SENADA_CATEGORIES } from '../../utils/constants';
 import {
   Calendar, Clock, CheckSquare, GraduationCap,
   Award, Bell, ArrowRight, ShieldCheck, Layers, FileText,
   ChevronLeft, ChevronRight, Search, Users, Sparkles, Filter,
-  Info, ExternalLink
+  Info, ExternalLink, UserCheck, X, Eye
 } from 'lucide-react';
+import { Modal } from '../ui/Modal';
 
 export const UserDashboard: React.FC = () => {
-  const { currentUser, setCurrentRoute, notifications } = useAuth();
+  const { currentUser, setCurrentRoute, notifications, dataVersion } = useAuth();
 
   // State for Overall Schedule month navigation
   const [scheduleDate, setScheduleDate] = useState(() => new Date());
@@ -22,6 +23,28 @@ export const UserDashboard: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [scheduleViewTab, setScheduleViewTab] = useState<'GRID' | 'TODAY_ROSTER'>('GRID');
   const [showShiftLegend, setShowShiftLegend] = useState(false);
+
+  // Selected officer for dashboard cards + detail modal
+  const [selectedOfficerId, setSelectedOfficerId] = useState<string>(() => {
+    try {
+      return localStorage.getItem('simop_selected_officer_id') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [detailModalOfficerId, setDetailModalOfficerId] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      if (selectedOfficerId) {
+        localStorage.setItem('simop_selected_officer_id', selectedOfficerId);
+      } else {
+        localStorage.removeItem('simop_selected_officer_id');
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [selectedOfficerId]);
 
   const user = currentUser || {
     id: 'guest',
@@ -35,15 +58,13 @@ export const UserDashboard: React.FC = () => {
   };
   const isGuest = !currentUser;
 
-  const isPetugas = user.role === 'PETUGAS';
-
-  const allUsers = storageService.getUsers();
-  const schedules = storageService.getSchedules();
-  const approvals = storageService.getApprovals();
-  const exams = storageService.getExams();
-  const submissions = storageService.getExamSubmissions();
-  const senadaAssignments = storageService.getSenadaAssignments();
-  const shiftDefinitions = storageService.getShiftDefinitions();
+  const allUsers = useMemo(() => storageService.getUsers(), [dataVersion]);
+  const schedules = useMemo(() => storageService.getSchedules(), [dataVersion]);
+  const approvals = useMemo(() => storageService.getApprovals(), [dataVersion]);
+  const exams = useMemo(() => storageService.getExams(), [dataVersion]);
+  const submissions = useMemo(() => storageService.getExamSubmissions(), [dataVersion]);
+  const senadaAssignments = useMemo(() => storageService.getSenadaAssignments(), [dataVersion]);
+  const shiftDefinitions = useMemo(() => storageService.getShiftDefinitions(), [dataVersion]);
 
   // Date calculation
   const today = useMemo(() => {
@@ -63,31 +84,91 @@ export const UserDashboard: React.FC = () => {
     return `${y}-${m}-${d}`;
   }, []);
 
-  // Today's schedule for current user
-  const todaySchedule = useMemo(() => {
-    return schedules.find(s => s.userId === user.id && s.date === today);
-  }, [schedules, user.id, today]);
+  // Active officer shown in the 3 top cards (clicked officer or logged-in user)
+  const selectedOfficer = useMemo(() => {
+    if (!selectedOfficerId) return null;
+    return allUsers.find(u => u.id === selectedOfficerId && u.status === 'Aktif') || null;
+  }, [allUsers, selectedOfficerId]);
 
-  // Tomorrow's schedule for current user
-  const tomorrowSchedule = useMemo(() => {
-    return schedules.find(s => s.userId === user.id && s.date === tomorrow);
-  }, [schedules, user.id, tomorrow]);
+  const activeCardTarget = selectedOfficer || (currentUser ? user : null);
+  const isPetugas = activeCardTarget ? activeCardTarget.role === 'PETUGAS' : true;
 
-  // Senada assignment today (for Petugas)
-  const todaySenada = useMemo(() => {
-    if (!isPetugas) return null;
-    return senadaAssignments.find(s => s.userId === user.id && s.date === today);
-  }, [isPetugas, senadaAssignments, user.id, today]);
+  // Helper to compute today, tomorrow, next active duty, and today's Senada category for any officer
+  const getOfficerOverview = (officerId: string) => {
+    const todaySched = schedules.find(s => s.userId === officerId && s.date === today) || null;
+    const tomorrowSched = schedules.find(s => s.userId === officerId && s.date === tomorrow) || null;
+    const senadaToday = senadaAssignments.find(s => s.userId === officerId && s.date === today) || null;
+
+    const todayCode = todaySched ? todaySched.shiftCode : 'X';
+    const tomorrowCode = tomorrowSched ? tomorrowSched.shiftCode : 'X';
+
+    const todayMeta = shiftDefinitions[todayCode] || storageService.getShiftMeta(todayCode);
+    const tomorrowMeta = shiftDefinitions[tomorrowCode] || storageService.getShiftMeta(tomorrowCode);
+
+    // Find next active working shift after today (excluding X, C, I, S)
+    const nextActiveSched =
+      schedules
+        .filter(
+          s =>
+            s.userId === officerId &&
+            s.date > today &&
+            !['X', 'C', 'I', 'S'].includes(s.shiftCode)
+        )
+        .sort((a, b) => a.date.localeCompare(b.date))[0] || null;
+
+    const nextActiveMeta = nextActiveSched
+      ? shiftDefinitions[nextActiveSched.shiftCode] || storageService.getShiftMeta(nextActiveSched.shiftCode)
+      : null;
+
+    return {
+      todaySched,
+      tomorrowSched,
+      todayCode,
+      tomorrowCode,
+      todayMeta,
+      tomorrowMeta,
+      nextActiveSched,
+      nextActiveMeta,
+      senadaToday,
+    };
+  };
+
+  const activeOverview = useMemo(() => {
+    if (!activeCardTarget) return null;
+    return getOfficerOverview(activeCardTarget.id);
+  }, [activeCardTarget, schedules, senadaAssignments, shiftDefinitions, today, tomorrow]);
+
+  const detailModalOfficer = useMemo(() => {
+    if (!detailModalOfficerId) return null;
+    return allUsers.find(u => u.id === detailModalOfficerId) || null;
+  }, [detailModalOfficerId, allUsers]);
+
+  const detailModalOverview = useMemo(() => {
+    if (!detailModalOfficer) return null;
+    return getOfficerOverview(detailModalOfficer.id);
+  }, [detailModalOfficer, schedules, senadaAssignments, shiftDefinitions, today, tomorrow]);
+
+  const handleSelectOfficer = (officerId: string) => {
+    setSelectedOfficerId(officerId);
+    setDetailModalOfficerId(officerId);
+  };
+
+  // Today's schedule for active target
+  const todaySchedule = activeOverview?.todaySched || null;
+  const tomorrowSchedule = activeOverview?.tomorrowSched || null;
+  const todaySenada = isPetugas ? (activeOverview?.senadaToday || null) : null;
 
   // User's approvals
   const myApprovals = useMemo(() => {
-    return approvals.filter(a => a.userId === user.id);
-  }, [approvals, user.id]);
+    if (!activeCardTarget) return [];
+    return approvals.filter(a => a.userId === activeCardTarget.id);
+  }, [approvals, activeCardTarget]);
 
   // User's submissions
   const mySubmissions = useMemo(() => {
-    return submissions.filter(s => s.userId === user.id);
-  }, [submissions, user.id]);
+    if (!activeCardTarget) return [];
+    return submissions.filter(s => s.userId === activeCardTarget.id);
+  }, [submissions, activeCardTarget]);
 
   // Available active exams (that user hasn't submitted up to max attempts)
   const availableExams = useMemo(() => {
@@ -98,13 +179,8 @@ export const UserDashboard: React.FC = () => {
     });
   }, [exams, mySubmissions]);
 
-  const todayShiftMeta = todaySchedule
-    ? (shiftDefinitions[todaySchedule.shiftCode] || storageService.getShiftMeta(todaySchedule.shiftCode))
-    : null;
-
-  const tomorrowShiftMeta = tomorrowSchedule
-    ? (shiftDefinitions[tomorrowSchedule.shiftCode] || storageService.getShiftMeta(tomorrowSchedule.shiftCode))
-    : null;
+  const todayShiftMeta = activeOverview?.todayMeta || null;
+  const tomorrowShiftMeta = activeOverview?.tomorrowMeta || null;
 
   // OVERALL SCHEDULE DATA COMPUTATION
   // Total days in currently selected month
@@ -211,6 +287,73 @@ export const UserDashboard: React.FC = () => {
         </div>
       </div>
 
+      {/* Quick Officer Selector Bar for Dashboard Overview Cards */}
+      <div className="bg-white px-4 py-3 rounded-2xl border border-slate-200/80 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 text-xs">
+          <div className="w-8 h-8 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+            <UserCheck className="w-4 h-4" />
+          </div>
+          <div>
+            {activeCardTarget ? (
+              <>
+                <div className="font-bold text-slate-800 flex items-center gap-1.5 flex-wrap">
+                  <span>Ringkasan Dinas: {activeCardTarget.name}</span>
+                  <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-mono">
+                    {activeCardTarget.npp}
+                  </span>
+                  <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold">
+                    {activeCardTarget.teamId}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  Klik nama petugas mana saja di tabel roster bawah untuk melihat jadwal hari ini, jadwal berikutnya, &amp; kategori Senada.
+                </p>
+              </>
+            ) : (
+              <>
+                <div className="font-bold text-slate-800">
+                  Pilih atau Klik Nama Petugas
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  Klik nama petugas pada tabel roster di bawah atau pilih di sebelah kanan untuk melihat jadwal hari ini, jadwal berikutnya, &amp; kategori hari ini.
+                </p>
+              </>
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <select
+            value={selectedOfficerId}
+            onChange={(e) => {
+              const id = e.target.value;
+              setSelectedOfficerId(id);
+              if (id) setDetailModalOfficerId(id);
+            }}
+            aria-label="Pilih Petugas"
+            className="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 max-w-[220px]"
+          >
+            <option value="">-- Pilih Nama Petugas --</option>
+            {petugasUsers.map(p => (
+              <option key={p.id} value={p.id}>
+                {p.name} ({p.npp})
+              </option>
+            ))}
+          </select>
+          {selectedOfficerId && (
+            <button
+              type="button"
+              onClick={() => setSelectedOfficerId('')}
+              className="px-2.5 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-600 text-xs font-semibold transition flex items-center gap-1"
+              title="Reset pilihan petugas"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Reset</span>
+            </button>
+          )}
+        </div>
+      </div>
+
       {/* Row 1: Jadwal Hari Ini, Jadwal Besok, Kategori Senada */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
         {/* Jadwal Hari Ini */}
@@ -224,33 +367,43 @@ export const UserDashboard: React.FC = () => {
               <span className="text-slate-500 font-normal">{today}</span>
             </div>
 
-            <div className="mt-2">
-              <div className="flex items-center gap-3">
-                <span
-                  className="w-12 h-12 rounded-xl flex items-center justify-center font-black text-lg border shadow-xs"
-                  style={{
-                    backgroundColor: todayShiftMeta?.hexBg || undefined,
-                    color: todayShiftMeta?.hexText || undefined,
-                  }}
-                >
-                  {todaySchedule ? todaySchedule.shiftCode : 'X'}
-                </span>
-                <div>
-                  <h4 className="font-bold text-slate-800 text-base">
-                    {todayShiftMeta?.name || 'Libur / Lepas Piket'}
-                  </h4>
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    Kategori: {todayShiftMeta?.category || 'Status'}
-                    {todayShiftMeta?.startTime && ` (${todayShiftMeta.startTime} - ${todayShiftMeta.endTime})`}
-                  </p>
+            {activeCardTarget ? (
+              <div className="mt-2">
+                <div className="flex items-center gap-3">
+                  <span
+                    className="w-12 h-12 rounded-xl flex items-center justify-center font-black text-lg border shadow-xs shrink-0"
+                    style={{
+                      backgroundColor: todayShiftMeta?.hexBg || undefined,
+                      color: todayShiftMeta?.hexText || undefined,
+                    }}
+                  >
+                    {todaySchedule ? todaySchedule.shiftCode : 'X'}
+                  </span>
+                  <div className="min-w-0">
+                    <h4 className="font-bold text-slate-800 text-base truncate">
+                      {todayShiftMeta?.name || 'Libur / Lepas Piket'}
+                    </h4>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Kategori: {todayShiftMeta?.category || 'Status'}
+                      {todayShiftMeta?.startTime && ` (${todayShiftMeta.startTime} - ${todayShiftMeta.endTime})`}
+                    </p>
+                  </div>
                 </div>
               </div>
-            </div>
+            ) : (
+              <div className="p-4 rounded-xl bg-slate-50 text-slate-500 text-xs text-center mt-2">
+                Klik nama petugas di tabel bawah untuk melihat jadwal hari ini.
+              </div>
+            )}
           </div>
 
           <div className="pt-4 mt-4 border-t border-slate-100 flex items-center justify-between text-xs">
-            <span className="text-slate-500 font-medium">Status Kehadiran:</span>
-            <span className="font-bold text-emerald-600">Tercatat di Sistem</span>
+            <span className="text-slate-500 font-medium">
+              {activeCardTarget ? `Personil: ${activeCardTarget.name}` : 'Status Kehadiran:'}
+            </span>
+            <span className="font-bold text-emerald-600">
+              {activeCardTarget ? 'Tercatat di Sistem' : 'Mode Publik'}
+            </span>
           </div>
         </div>
 
@@ -265,28 +418,40 @@ export const UserDashboard: React.FC = () => {
               <span className="text-slate-500 font-normal">{tomorrow}</span>
             </div>
 
-            <div className="mt-2">
-              <div className="flex items-center gap-3">
-                <span
-                  className="w-12 h-12 rounded-xl flex items-center justify-center font-black text-lg border shadow-xs"
-                  style={{
-                    backgroundColor: tomorrowShiftMeta?.hexBg || undefined,
-                    color: tomorrowShiftMeta?.hexText || undefined,
-                  }}
-                >
-                  {tomorrowSchedule ? tomorrowSchedule.shiftCode : 'X'}
-                </span>
-                <div>
-                  <h4 className="font-bold text-slate-800 text-base">
-                    {tomorrowShiftMeta?.name || 'Libur / Lepas Piket'}
-                  </h4>
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    Kategori: {tomorrowShiftMeta?.category || 'Status'}
-                    {tomorrowShiftMeta?.startTime && ` (${tomorrowShiftMeta.startTime} - ${tomorrowShiftMeta.endTime})`}
-                  </p>
+            {activeCardTarget ? (
+              <div className="mt-2">
+                <div className="flex items-center gap-3">
+                  <span
+                    className="w-12 h-12 rounded-xl flex items-center justify-center font-black text-lg border shadow-xs shrink-0"
+                    style={{
+                      backgroundColor: tomorrowShiftMeta?.hexBg || undefined,
+                      color: tomorrowShiftMeta?.hexText || undefined,
+                    }}
+                  >
+                    {tomorrowSchedule ? tomorrowSchedule.shiftCode : 'X'}
+                  </span>
+                  <div className="min-w-0">
+                    <h4 className="font-bold text-slate-800 text-base truncate">
+                      {tomorrowShiftMeta?.name || 'Libur / Lepas Piket'}
+                    </h4>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Kategori: {tomorrowShiftMeta?.category || 'Status'}
+                      {tomorrowShiftMeta?.startTime && ` (${tomorrowShiftMeta.startTime} - ${tomorrowShiftMeta.endTime})`}
+                    </p>
+                  </div>
                 </div>
+                {activeOverview?.nextActiveSched && activeOverview.nextActiveSched.date !== tomorrow && (
+                  <div className="mt-2.5 px-2.5 py-1.5 rounded-lg bg-blue-50/70 border border-blue-100 text-[11px] text-blue-800 flex items-center justify-between">
+                    <span>Dinas aktif terdekat ({activeOverview.nextActiveSched.date}):</span>
+                    <span className="font-bold">{activeOverview.nextActiveSched.shiftCode}</span>
+                  </div>
+                )}
               </div>
-            </div>
+            ) : (
+              <div className="p-4 rounded-xl bg-slate-50 text-slate-500 text-xs text-center mt-2">
+                Klik nama petugas di tabel bawah untuk melihat jadwal berikutnya.
+              </div>
+            )}
           </div>
 
           <div className="pt-4 mt-4 border-t border-slate-100 flex items-center justify-between text-xs">
@@ -314,7 +479,11 @@ export const UserDashboard: React.FC = () => {
                 </span>
               </div>
 
-              {todaySenada ? (
+              {!activeCardTarget ? (
+                <div className="p-4 rounded-xl bg-slate-50 text-slate-500 text-xs text-center mt-2">
+                  Klik nama petugas di tabel bawah untuk melihat kategori Senada hari ini.
+                </div>
+              ) : todaySenada ? (
                 <div className="mt-2">
                   <div className="flex items-center gap-3">
                     <span className="w-12 h-12 rounded-xl bg-teal-500 text-white flex items-center justify-center font-black text-lg shadow-sm">
@@ -571,26 +740,38 @@ export const UserDashboard: React.FC = () => {
                   <tbody>
                     {filteredPetugas.map(petugas => {
                       const isSelf = currentUser ? petugas.id === currentUser.id : false;
+                      const isSelected = selectedOfficerId === petugas.id;
 
                       return (
                         <tr
                           key={petugas.id}
                           className={`border-b border-slate-100 transition-colors ${
-                            isSelf
+                            isSelected
+                              ? 'bg-indigo-50/70 font-semibold border-indigo-200 hover:bg-indigo-100/60'
+                              : isSelf
                               ? 'bg-amber-50/80 font-bold border-amber-200 hover:bg-amber-100/70'
                               : 'hover:bg-slate-50/80'
                           }`}
                         >
-                          {/* Sticky Employee Identity Column */}
+                          {/* Sticky Employee Identity Column (Clickable Officer Name) */}
                           <td
                             className={`sticky left-0 z-10 p-2.5 border-r border-slate-200 min-w-[200px] ${
-                              isSelf ? 'bg-amber-50/90 shadow-2xs' : 'bg-white'
+                              isSelected
+                                ? 'bg-indigo-50 shadow-2xs'
+                                : isSelf
+                                ? 'bg-amber-50/90 shadow-2xs'
+                                : 'bg-white'
                             }`}
                           >
-                            <div className="flex items-center justify-between gap-1">
-                              <div className="truncate">
+                            <button
+                              type="button"
+                              onClick={() => handleSelectOfficer(petugas.id)}
+                              title={`Klik untuk melihat jadwal hari ini, jadwal berikutnya, & kategori hari ini untuk ${petugas.name}`}
+                              className="w-full text-left flex items-center justify-between gap-1.5 group cursor-pointer focus:outline-none"
+                            >
+                              <div className="truncate flex-1 min-w-0">
                                 <div className="flex items-center gap-1.5">
-                                  <span className="font-bold text-slate-900 truncate">
+                                  <span className="font-bold text-slate-900 group-hover:text-indigo-700 group-hover:underline truncate transition-colors">
                                     {petugas.name}
                                   </span>
                                   {isSelf && (
@@ -598,15 +779,23 @@ export const UserDashboard: React.FC = () => {
                                       Jadwal Anda
                                     </span>
                                   )}
+                                  {isSelected && !isSelf && (
+                                    <span className="px-1.5 py-0.2 rounded text-[9px] font-extrabold bg-indigo-600 text-white shrink-0 uppercase tracking-tight">
+                                      Dipilih
+                                    </span>
+                                  )}
                                 </div>
-                                <div className="text-[10px] text-slate-400 font-mono mt-0.5">
-                                  {petugas.npp} &bull; {petugas.teamId}
+                                <div className="text-[10px] text-slate-400 font-mono mt-0.5 flex items-center gap-1">
+                                  <span>{petugas.npp} &bull; {petugas.teamId}</span>
                                 </div>
                               </div>
-                              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 shrink-0">
-                                {petugas.teamId.replace('team-', 'T')}
-                              </span>
-                            </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <Eye className="w-3.5 h-3.5 text-slate-300 group-hover:text-indigo-600 transition-colors" />
+                                <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
+                                  {petugas.teamId.replace('team-', 'T')}
+                                </span>
+                              </div>
+                            </button>
                           </td>
 
                           {/* Day Shift Cells */}
@@ -752,22 +941,29 @@ export const UserDashboard: React.FC = () => {
                     <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
                       {group.users.map(u => {
                         const isCurrent = currentUser ? u.id === currentUser.id : false;
+                        const isSelected = selectedOfficerId === u.id;
                         return (
-                          <div
+                          <button
                             key={u.id}
-                            className={`p-2 rounded-lg text-xs flex items-center justify-between ${
-                              isCurrent
+                            type="button"
+                            onClick={() => handleSelectOfficer(u.id)}
+                            title={`Klik untuk melihat jadwal hari ini, jadwal berikutnya, & kategori hari ini untuk ${u.name}`}
+                            className={`w-full text-left p-2 rounded-lg text-xs flex items-center justify-between cursor-pointer transition group ${
+                              isSelected
+                                ? 'bg-indigo-100/80 text-indigo-950 font-bold border border-indigo-300'
+                                : isCurrent
                                 ? 'bg-amber-100/70 text-amber-950 font-bold border border-amber-300'
-                                : 'bg-slate-50 hover:bg-slate-100 text-slate-700'
+                                : 'bg-slate-50 hover:bg-indigo-50/70 text-slate-700 hover:text-indigo-800'
                             }`}
                           >
-                            <span className="truncate">
+                            <span className="truncate group-hover:underline">
                               {u.name} {isCurrent && '(Anda)'}
                             </span>
-                            <span className="text-[10px] text-slate-400 font-mono shrink-0 ml-1">
-                              {u.teamId}
+                            <span className="text-[10px] text-slate-400 font-mono shrink-0 ml-1 flex items-center gap-1">
+                              <span>{u.teamId}</span>
+                              <Eye className="w-3 h-3 opacity-0 group-hover:opacity-100 text-indigo-600 transition-opacity" />
                             </span>
-                          </div>
+                          </button>
                         );
                       })}
                     </div>
@@ -956,6 +1152,178 @@ export const UserDashboard: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Modal Detail Jadwal & Kategori Petugas saat Nama Petugas diklik */}
+      <Modal
+        isOpen={!!detailModalOfficer && !!detailModalOverview}
+        onClose={() => setDetailModalOfficerId(null)}
+        title="Detail Jadwal & Kategori Petugas"
+        maxWidth="lg"
+      >
+        {detailModalOfficer && detailModalOverview && (
+          <div className="space-y-4 text-xs">
+            {/* Officer Identity Header */}
+            <div className="p-4 rounded-2xl bg-gradient-to-r from-indigo-900 to-slate-900 text-white flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                {detailModalOfficer.avatarUrl ? (
+                  <img
+                    src={detailModalOfficer.avatarUrl}
+                    alt={detailModalOfficer.name}
+                    className="w-12 h-12 rounded-xl object-cover border-2 border-white/30 shrink-0"
+                  />
+                ) : (
+                  <div className="w-12 h-12 rounded-xl bg-white/15 text-white flex items-center justify-center font-black text-lg shrink-0">
+                    {detailModalOfficer.name.charAt(0)}
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <h4 className="font-bold text-base truncate">{detailModalOfficer.name}</h4>
+                  <div className="flex items-center gap-2 text-[11px] text-indigo-200 mt-0.5 flex-wrap">
+                    <span className="font-mono bg-white/10 px-2 py-0.5 rounded">NPP: {detailModalOfficer.npp}</span>
+                    <span>&bull;</span>
+                    <span>{detailModalOfficer.teamId}</span>
+                    <span>&bull;</span>
+                    <span>{detailModalOfficer.jabatan}</span>
+                  </div>
+                </div>
+              </div>
+              <span className="px-2.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 font-bold text-[10px] shrink-0">
+                {detailModalOfficer.status}
+              </span>
+            </div>
+
+            {/* 3 Core Info Cards: Jadwal Hari Ini, Jadwal Berikutnya, Kategori Hari Ini */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {/* 1. Jadwal Hari Ini */}
+              <div className="p-4 rounded-2xl border border-indigo-100 bg-indigo-50/40 space-y-2">
+                <div className="flex items-center justify-between text-[11px] font-bold text-indigo-700 uppercase tracking-wider">
+                  <span className="flex items-center gap-1">
+                    <Calendar className="w-3.5 h-3.5" />
+                    <span>Jadwal Hari Ini</span>
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-500 font-mono">{today}</div>
+                <div className="flex items-center gap-2.5 pt-1">
+                  <span
+                    className="w-11 h-11 rounded-xl flex items-center justify-center font-black text-base border shadow-2xs shrink-0"
+                    style={{
+                      backgroundColor: detailModalOverview.todayMeta?.hexBg || '#e2e8f0',
+                      color: detailModalOverview.todayMeta?.hexText || '#0f172a',
+                    }}
+                  >
+                    {detailModalOverview.todayCode}
+                  </span>
+                  <div className="min-w-0">
+                    <div className="font-bold text-slate-800 text-xs leading-snug">
+                      {detailModalOverview.todayMeta?.name || 'Libur / Lepas Piket'}
+                    </div>
+                    {detailModalOverview.todayMeta?.startTime ? (
+                      <div className="text-[11px] text-slate-500 mt-0.5 font-mono">
+                        {detailModalOverview.todayMeta.startTime} - {detailModalOverview.todayMeta.endTime}
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        {detailModalOverview.todayMeta?.category || 'Status'}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* 2. Jadwal Berikutnya */}
+              <div className="p-4 rounded-2xl border border-blue-100 bg-blue-50/40 space-y-2">
+                <div className="flex items-center justify-between text-[11px] font-bold text-blue-700 uppercase tracking-wider">
+                  <span className="flex items-center gap-1">
+                    <Clock className="w-3.5 h-3.5" />
+                    <span>Jadwal Berikutnya</span>
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-500 font-mono">{tomorrow} (Besok)</div>
+                <div className="flex items-center gap-2.5 pt-1">
+                  <span
+                    className="w-11 h-11 rounded-xl flex items-center justify-center font-black text-base border shadow-2xs shrink-0"
+                    style={{
+                      backgroundColor: detailModalOverview.tomorrowMeta?.hexBg || '#e2e8f0',
+                      color: detailModalOverview.tomorrowMeta?.hexText || '#0f172a',
+                    }}
+                  >
+                    {detailModalOverview.tomorrowCode}
+                  </span>
+                  <div className="min-w-0">
+                    <div className="font-bold text-slate-800 text-xs leading-snug">
+                      {detailModalOverview.tomorrowMeta?.name || 'Libur / Lepas Piket'}
+                    </div>
+                    {detailModalOverview.tomorrowMeta?.startTime ? (
+                      <div className="text-[11px] text-slate-500 mt-0.5 font-mono">
+                        {detailModalOverview.tomorrowMeta.startTime} - {detailModalOverview.tomorrowMeta.endTime}
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        {detailModalOverview.tomorrowMeta?.category || 'Status'}
+                      </div>
+                    )}
+                  </div>
+                </div>
+                {detailModalOverview.nextActiveSched && detailModalOverview.nextActiveSched.date !== tomorrow && (
+                  <div className="pt-2 border-t border-blue-100 text-[10px] text-blue-800 flex items-center justify-between">
+                    <span>Dinas aktif berikutnya ({detailModalOverview.nextActiveSched.date}):</span>
+                    <span className="font-black px-1.5 py-0.5 rounded bg-blue-100">
+                      {detailModalOverview.nextActiveSched.shiftCode}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {/* 3. Kategori Hari Ini */}
+              <div className="p-4 rounded-2xl border border-teal-100 bg-teal-50/40 space-y-2">
+                <div className="flex items-center justify-between text-[11px] font-bold text-teal-700 uppercase tracking-wider">
+                  <span className="flex items-center gap-1">
+                    <Layers className="w-3.5 h-3.5" />
+                    <span>Kategori Hari Ini</span>
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-500 font-mono">{today}</div>
+                {detailModalOverview.senadaToday ? (
+                  <div className="flex items-center gap-2.5 pt-1">
+                    <span className="w-11 h-11 rounded-xl bg-teal-600 text-white flex items-center justify-center font-black text-base shadow-xs shrink-0">
+                      {detailModalOverview.senadaToday.category}
+                    </span>
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-800 text-xs leading-snug">
+                        {SENADA_CATEGORIES.find(
+                          c => c.code === detailModalOverview.senadaToday?.category
+                        )?.name || detailModalOverview.senadaToday.category}
+                      </div>
+                      <div className="text-[10px] text-teal-700 mt-0.5">
+                        Melekat pada shift {detailModalOverview.todayCode}
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="p-2.5 rounded-xl bg-white border border-teal-100 text-[11px] text-slate-500">
+                    {['X', 'C', 'I', 'S'].includes(detailModalOverview.todayCode)
+                      ? `Tidak ada kategori Senada hari ini karena status ${detailModalOverview.todayMeta?.name || detailModalOverview.todayCode}.`
+                      : 'Belum ada penugasan kategori Senada untuk tanggal hari ini.'}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-500">
+                Petugas ini juga sudah ditampilkan pada kartu ringkasan di atas Dashboard.
+              </span>
+              <button
+                type="button"
+                onClick={() => setDetailModalOfficerId(null)}
+                className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl text-xs transition shrink-0"
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 };

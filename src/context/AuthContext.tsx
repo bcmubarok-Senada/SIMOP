@@ -4,6 +4,7 @@ import { storageService, initializeDatabase } from '../services/storage';
 import { verifyPassword } from '../utils/crypto';
 import { isAdminRole } from '../utils/constants';
 import { securityService } from '../services/security';
+import { cloudSync } from '../services/cloudSync';
 
 interface Toast {
   id: string;
@@ -29,6 +30,10 @@ interface AuthContextType {
   markAllNotificationsAsRead: () => void;
   updateUserProfile: (updates: Partial<User>) => void;
   refreshData: () => void;
+  dataVersion: number;
+  isCloudConnected: boolean;
+  lastSyncAt: string | null;
+  syncNow: () => Promise<boolean>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -42,9 +47,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [refreshTrigger, setRefreshTrigger] = useState(0);
+  const [isCloudConnected, setIsCloudConnected] = useState<boolean>(() => cloudSync.isConnected());
+  const [lastSyncAt, setLastSyncAt] = useState<string | null>(() => cloudSync.getLastSyncAt());
 
   const refreshData = useCallback(() => {
     setRefreshTrigger(prev => prev + 1);
+    setIsCloudConnected(cloudSync.isConnected());
+    setLastSyncAt(cloudSync.getLastSyncAt());
   }, []);
 
   const addToast = useCallback((message: string, type: 'success' | 'error' | 'info' | 'warning' = 'info') => {
@@ -64,6 +73,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     async function init() {
       try {
         await initializeDatabase();
+        setIsCloudConnected(cloudSync.isConnected());
+        setLastSyncAt(cloudSync.getLastSyncAt());
         const savedSession = localStorage.getItem(AUTH_SESSION_KEY) || sessionStorage.getItem(AUTH_SESSION_KEY);
         if (savedSession) {
           const user = storageService.getUserById(savedSession);
@@ -85,12 +96,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Update notifications whenever currentUser or refresh changes
   useEffect(() => {
+    const allNotifs = storageService.getNotifications();
     if (!currentUser) {
-      setNotifications([]);
+      setNotifications(allNotifs.filter(n => n.targetRole === 'ALL'));
       return;
     }
 
-    const allNotifs = storageService.getNotifications();
     const isAdmin = isAdminRole(currentUser.role);
 
     const filtered = allNotifs.filter(n => {
@@ -104,10 +115,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setNotifications(filtered);
   }, [currentUser, refreshTrigger]);
 
-  // Real-time synchronization listener (lintas laptop, PC, browser, dan tab)
+  // Real-time synchronization listener (lintas laptop, PC, browser, IP publik, dan tab)
   useEffect(() => {
     const handleCloudSync = () => {
       setRefreshTrigger(prev => prev + 1);
+      setIsCloudConnected(cloudSync.isConnected());
+      setLastSyncAt(cloudSync.getLastSyncAt());
       if (currentUser) {
         const fresh = storageService.getUserById(currentUser.id);
         if (fresh && fresh.status === 'Nonaktif') {
@@ -122,6 +135,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     window.addEventListener('simop_cloud_sync', handleCloudSync);
     return () => window.removeEventListener('simop_cloud_sync', handleCloudSync);
   }, [currentUser]);
+
+  const syncNow = useCallback(async (): Promise<boolean> => {
+    const ok = await cloudSync.syncNow();
+    setIsCloudConnected(cloudSync.isConnected());
+    setLastSyncAt(cloudSync.getLastSyncAt());
+    setRefreshTrigger(prev => prev + 1);
+    return ok;
+  }, []);
 
   const login = async (identifier: string, pass: string, rememberMe: boolean): Promise<{ success: boolean; error?: string }> => {
     setIsLoading(true);
@@ -294,6 +315,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         markAllNotificationsAsRead,
         updateUserProfile,
         refreshData,
+        dataVersion: refreshTrigger,
+        isCloudConnected,
+        lastSyncAt,
+        syncNow,
       }}
     >
       {children}

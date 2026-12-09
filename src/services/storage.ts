@@ -45,6 +45,15 @@ function getStorage<T>(key: string, fallback: T): T {
   }
 }
 
+function setLocalOnly<T>(key: string, value: T): void {
+  try {
+    const sanitized = securityService.sanitizeObject(value);
+    localStorage.setItem(key, JSON.stringify(sanitized));
+  } catch (err) {
+    console.error(`Error writing ${key} locally:`, err);
+  }
+}
+
 function setStorage<T>(key: string, value: T): void {
   try {
     const sanitized = securityService.sanitizeObject(value);
@@ -58,10 +67,16 @@ function setStorage<T>(key: string, value: T): void {
 
 export async function initializeDatabase(): Promise<void> {
   // 1. Cloud-First Hydration: Cek dan unduh seluruh data dari Cloud Firestore jika ada
-  const hasCloudData = await cloudSync.fetchAndHydrateFromCloud();
-  if (hasCloudData) {
+  const cloudStatus = await cloudSync.fetchAndHydrateFromCloud();
+  if (cloudStatus === 'hydrated') {
     localStorage.setItem(STORAGE_KEYS.INITIALIZED, 'true');
     console.log('[SIMOP Database] Berhasil sinkronisasi langsung dari Cloud Firestore.');
+    return;
+  }
+
+  // Jika koneksi cloud gagal sementara, jangan pernah menimpa database cloud dengan seed lokal
+  if (cloudStatus === 'error') {
+    console.warn('[SIMOP Database] Koneksi cloud tertunda, menggunakan cache lokal dan tetap menunggu sinkronisasi.');
     return;
   }
 
@@ -416,18 +431,9 @@ export async function initializeDatabase(): Promise<void> {
 
     localStorage.setItem(STORAGE_KEYS.INITIALIZED, 'true');
 
-    // Unggah data awal ke cloud agar semua laptop dan pengguna lain dapat mengakses
+    // Unggah data awal ke cloud agar semua laptop, jaringan publik, dan pengguna lain langsung ter-update
     try {
-      const currentMap: Record<string, any> = {};
-      for (const [_, key] of Object.entries(STORAGE_KEYS)) {
-        if (key !== STORAGE_KEYS.INITIALIZED) {
-          const val = getStorage<any>(key, null);
-          if (val !== null) currentMap[key] = val;
-        }
-      }
-      for (const [key, val] of Object.entries(currentMap)) {
-        await cloudSync.pushToCloud(key, val);
-      }
+      await cloudSync.flushAll();
     } catch (err) {
       console.warn('[CloudSync] Gagal upload seed awal:', err);
     }
@@ -497,7 +503,7 @@ export const storageService = {
     }
 
     if (modified) {
-      setStorage(STORAGE_KEYS.USERS, users);
+      setLocalOnly(STORAGE_KEYS.USERS, users);
     }
 
     return users;
@@ -784,7 +790,7 @@ export const storageService = {
         gradingRubric: 'Mencakup identifikasi masalah (25%), komunikasi SOP (25%), koordinasi dengan TL (25%), dan pembaruan sistem tiket (25%).',
         createdAt: '2026-09-01T00:00:00Z',
       });
-      setStorage(STORAGE_KEYS.QUESTIONS, list);
+      setLocalOnly(STORAGE_KEYS.QUESTIONS, list);
     }
     return list;
   },
@@ -967,7 +973,7 @@ export const storageService = {
       ];
 
       const merged = [...(list || []), ...sampleLogs];
-      setStorage(STORAGE_KEYS.AUDIT_LOGS, merged);
+      setLocalOnly(STORAGE_KEYS.AUDIT_LOGS, merged);
       return merged;
     }
     return list;
@@ -1135,7 +1141,6 @@ export const storageService = {
   getShiftDefinitions: (): Record<string, ShiftMeta> => {
     const stored = getStorage<Record<string, ShiftMeta> | null>(STORAGE_KEYS.SHIFTS, null);
     if (!stored || Object.keys(stored).length === 0) {
-      setStorage(STORAGE_KEYS.SHIFTS, DEFAULT_SHIFT_DEFINITIONS);
       return { ...DEFAULT_SHIFT_DEFINITIONS };
     }
     return stored;

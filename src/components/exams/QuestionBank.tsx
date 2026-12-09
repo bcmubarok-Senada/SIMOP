@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { storageService } from '../../services/storage';
 import { Question } from '../../types';
@@ -12,13 +12,16 @@ import {
 import { Modal } from '../ui/Modal';
 
 export const QuestionBank: React.FC = () => {
-  const { currentUser, addToast, refreshData, setCurrentRoute } = useAuth();
+  const { currentUser, addToast, refreshData, setCurrentRoute, dataVersion } = useAuth();
   const isAdmin = currentUser ? isAdminRole(currentUser.role) : false;
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [questions, setQuestions] = useState<Question[]>(() =>
     storageService.getQuestions()
   );
+  useEffect(() => {
+    setQuestions(storageService.getQuestions());
+  }, [dataVersion]);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [filterCategory, setFilterCategory] = useState('ALL');
