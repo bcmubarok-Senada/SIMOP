@@ -25,7 +25,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
   const pendingApprovals = useMemo(() => {
     const list = storageService.getApprovals().filter(a => a.status === 'Pending');
     if (!currentUser) return list.length;
-    if (currentUser.role === 'KOORDINATOR') return list.length;
+    if (isAdmin) return list.length;
     if (currentUser.role.startsWith('TL') || currentUser.role === 'TL') {
       return list.filter(
         a =>

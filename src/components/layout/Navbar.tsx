@@ -1,6 +1,6 @@
 import React, { useState, useRef } from 'react';
 import { useAuth } from '../../context/AuthContext';
-import { getRoleBadgeClass, isAdminRole } from '../../utils/constants';
+import { getRoleBadgeClass, isAdminRole, isTLRole } from '../../utils/constants';
 import {
   Bell, LogOut, User as UserIcon, CheckCheck,
   Menu, Camera, Trash2, Upload, Cloud, KeyRound, RefreshCw
@@ -105,6 +105,12 @@ export const Navbar: React.FC<NavbarProps> = ({ onToggleSidebar }) => {
                   ? 'Mode Akses: Publik (Bebas Login)'
                   : currentUser.role === 'MASTER'
                   ? '👑 Hak Akses: Pemilik Sistem (Master Owner)'
+                  : currentUser.role === 'KOORDINATOR'
+                  ? 'Hak Akses: Koordinator'
+                  : isTLRole(currentUser.role)
+                  ? `Hak Akses: Team Leader (${currentUser.role})`
+                  : currentUser.role === 'QA'
+                  ? 'Hak Akses: Quality Assurance (QA)'
                   : isAdminRole(currentUser.role)
                   ? 'Mode Akses: Administrator'
                   : 'Mode Akses: Pengguna Layanan'}
@@ -253,10 +259,11 @@ export const Navbar: React.FC<NavbarProps> = ({ onToggleSidebar }) => {
             <button
               type="button"
               onClick={() => setShowAdminLoginModal(true)}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-indigo-600 to-indigo-700 hover:from-indigo-700 hover:to-indigo-800 text-white rounded-xl text-xs font-bold shadow-xs transition"
+              title="Login untuk akun Master, Koordinator, TL, atau QA"
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-indigo-600 to-indigo-700 hover:from-indigo-700 hover:to-indigo-800 text-white rounded-xl text-xs font-bold shadow-xs transition cursor-pointer"
             >
               <KeyRound className="w-3.5 h-3.5 text-amber-300" />
-              <span>Masuk Sebagai Admin</span>
+              <span>Masuk Sistem</span>
             </button>
           )}
         </div>

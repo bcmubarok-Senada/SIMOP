@@ -247,6 +247,24 @@ export const ALL_ROLES: RoleType[] = [
   'PETUGAS',
 ];
 
+export const LOGIN_ALLOWED_ROLES: RoleType[] = [
+  'MASTER',
+  'KOORDINATOR',
+  'TL',
+  'TL 1',
+  'TL 2',
+  'TL 3',
+  'TL 4',
+  'TL 5',
+  'TL 6',
+  'QA',
+];
+
+export function canLoginRole(role: RoleType | string): boolean {
+  if (!role) return false;
+  return LOGIN_ALLOWED_ROLES.includes(role as RoleType) || isTLRole(role);
+}
+
 export function isMasterRole(role: RoleType | string): boolean {
   if (!role) return false;
   return role === 'MASTER';
@@ -259,7 +277,7 @@ export function isTLRole(role: RoleType | string): boolean {
 
 export function isAdminRole(role: RoleType | string): boolean {
   if (!role) return false;
-  return role === 'MASTER' || role === 'KOORDINATOR' || isTLRole(role);
+  return role === 'MASTER' || role === 'KOORDINATOR' || isTLRole(role) || role === 'QA';
 }
 
 export function getRoleBadgeClass(role: RoleType | string): string {

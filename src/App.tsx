@@ -46,9 +46,9 @@ const MainLayout: React.FC = () => {
         <Lock className="w-7 h-7" />
       </div>
       <div>
-        <h3 className="text-lg font-bold text-slate-800">Akses Terbatas: Administrator</h3>
+        <h3 className="text-lg font-bold text-slate-800">Akses Terbatas: Master / Koordinator / TL / QA</h3>
         <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-          Halaman <strong>{pageTitle}</strong> hanya dapat diakses oleh Administrator dengan kredensial terverifikasi.
+          Halaman <strong>{pageTitle}</strong> hanya dapat diakses oleh akun terotorisasi (Master, Koordinator, TL, atau QA).
         </p>
       </div>
       <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-2">
@@ -58,7 +58,7 @@ const MainLayout: React.FC = () => {
           className="w-full sm:w-auto px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-md shadow-indigo-600/20 transition flex items-center justify-center gap-2"
         >
           <ShieldCheck className="w-4 h-4" />
-          <span>Masuk Sebagai Admin</span>
+          <span>Masuk Sistem</span>
         </button>
         <button
           type="button"

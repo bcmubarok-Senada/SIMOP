@@ -2,7 +2,7 @@ import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { storageService } from '../../services/storage';
 import { User, RoleType, UserStatus } from '../../types';
-import { getRoleBadgeClass } from '../../utils/constants';
+import { getRoleBadgeClass, canLoginRole } from '../../utils/constants';
 import { hashPassword, generateSalt } from '../../utils/crypto';
 import { parseUserExcel, downloadUserTemplate, exportUsersToExcel } from '../../services/excel';
 import {
@@ -200,8 +200,8 @@ export const UserManagement: React.FC = () => {
       return;
     }
 
-    if (!formId && formRole === 'PETUGAS') {
-      setFormErrors('Aplikasi ini bersifat publik tanpa login user petugas. Penambahan akun baru hanya untuk akun berstatus Administrator (Master, Koordinator, TL, QA).');
+    if (!formId && !canLoginRole(formRole)) {
+      setFormErrors('Penambahan akun login hanya diperbolehkan untuk role Master, Koordinator, TL, atau QA.');
       return;
     }
 
@@ -476,7 +476,7 @@ export const UserManagement: React.FC = () => {
             Manajemen User &amp; Hak Akses
           </h2>
           <p className="text-xs text-slate-500">
-            Aplikasi bersifat publik tanpa login untuk petugas. Penambahan akun dikhususkan untuk Administrator (Master, Koordinator, TL, QA).
+            Aplikasi bersifat publik tanpa login untuk petugas. Penambahan akun login dikhususkan untuk role Master, Koordinator, TL, dan QA.
           </p>
         </div>
 
@@ -485,7 +485,7 @@ export const UserManagement: React.FC = () => {
             type="button"
             onClick={handleOpenAddModal}
             className="inline-flex items-center gap-1.5 px-3.5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-sm transition"
-            title="Tambah Akun Administrator / Verifikator Baru"
+            title="Tambah Akun Login (Master / Koordinator / TL / QA)"
           >
             <UserPlus className="w-4 h-4" />
             <span>Tambah User Admin</span>
@@ -548,7 +548,9 @@ export const UserManagement: React.FC = () => {
               className="w-full py-2 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600"
             >
               <option value="ALL">Semua Role</option>
+              <option value="MASTER">MASTER</option>
               <option value="KOORDINATOR">KOORDINATOR</option>
+              <option value="TL">TL</option>
               <option value="TL 1">TL 1</option>
               <option value="TL 2">TL 2</option>
               <option value="TL 3">TL 3</option>
@@ -751,7 +753,7 @@ export const UserManagement: React.FC = () => {
           <div className="p-3 bg-indigo-50 border border-indigo-100 rounded-xl text-indigo-900 text-xs flex items-start gap-2.5">
             <Shield className="w-4 h-4 text-indigo-600 mt-0.5 shrink-0" />
             <div className="leading-relaxed text-[11px]">
-              <strong>Khusus Akun Administrator:</strong> Aplikasi SIMOP Terpadu dapat diakses langsung oleh seluruh personil operasional secara publik tanpa login. Form pendaftaran ini dikhususkan untuk akun berstatus Administrator (Master, Koordinator, Team Leader, QA).
+              <strong>Khusus Akun Login (Master / Koordinator / TL / QA):</strong> Aplikasi SIMOP Terpadu dapat diakses langsung oleh seluruh personil operasional secara publik tanpa login. Form pendaftaran ini dikhususkan untuk akun yang memiliki akses login (Master, Koordinator, TL, dan QA).
             </div>
           </div>
 
@@ -838,13 +840,13 @@ export const UserManagement: React.FC = () => {
                 type="text"
                 value={formJabatan}
                 onChange={e => setFormJabatan(e.target.value)}
-                placeholder="Administrator / TL / QA"
+                placeholder="Master / Koordinator / TL / QA"
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600"
               />
             </div>
 
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Role Administrator *</label>
+              <label className="block font-semibold text-slate-700 mb-1">Role Akun Login *</label>
               <select
                 value={formRole}
                 onChange={e => setFormRole(e.target.value as RoleType)}
@@ -852,13 +854,17 @@ export const UserManagement: React.FC = () => {
               >
                 <option value="MASTER">MASTER (Pemilik Sistem / Super Admin)</option>
                 <option value="KOORDINATOR">KOORDINATOR (Administrator Utama)</option>
-                <option value="TL 1">TL 1 (Team Leader 1 - Admin Shift 1)</option>
-                <option value="TL 2">TL 2 (Team Leader 2 - Admin Shift 2)</option>
-                <option value="TL 3">TL 3 (Team Leader 3 - Admin Shift 3)</option>
-                <option value="TL 4">TL 4 (Team Leader 4 - Admin Shift 4)</option>
-                <option value="TL 5">TL 5 (Team Leader 5 - Admin Shift 5)</option>
-                <option value="TL 6">TL 6 (Team Leader 6 - Admin Shift 6)</option>
+                <option value="TL">TL (Team Leader)</option>
+                <option value="TL 1">TL 1 (Team Leader 1)</option>
+                <option value="TL 2">TL 2 (Team Leader 2)</option>
+                <option value="TL 3">TL 3 (Team Leader 3)</option>
+                <option value="TL 4">TL 4 (Team Leader 4)</option>
+                <option value="TL 5">TL 5 (Team Leader 5)</option>
+                <option value="TL 6">TL 6 (Team Leader 6)</option>
                 <option value="QA">QA (Quality Assurance)</option>
+                {formId && !canLoginRole(formRole) && (
+                  <option value={formRole}>{formRole} (Tidak dapat login)</option>
+                )}
               </select>
             </div>
 

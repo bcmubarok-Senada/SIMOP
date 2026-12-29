@@ -2,7 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback } fr
 import { User, RoleType, NotificationItem } from '../types';
 import { storageService, initializeDatabase } from '../services/storage';
 import { verifyPassword } from '../utils/crypto';
-import { isAdminRole } from '../utils/constants';
+import { isAdminRole, canLoginRole } from '../utils/constants';
 import { securityService } from '../services/security';
 import { cloudSync } from '../services/cloudSync';
 
@@ -78,7 +78,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const savedSession = localStorage.getItem(AUTH_SESSION_KEY) || sessionStorage.getItem(AUTH_SESSION_KEY);
         if (savedSession) {
           const user = storageService.getUserById(savedSession);
-          if (user && user.status === 'Aktif') {
+          if (user && user.status === 'Aktif' && canLoginRole(user.role)) {
             setCurrentUser(user);
           } else {
             localStorage.removeItem(AUTH_SESSION_KEY);
@@ -123,9 +123,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setLastSyncAt(cloudSync.getLastSyncAt());
       if (currentUser) {
         const fresh = storageService.getUserById(currentUser.id);
-        if (fresh && fresh.status === 'Nonaktif') {
+        if (fresh && (fresh.status === 'Nonaktif' || !canLoginRole(fresh.role))) {
           logout();
-          addToast('Sesi berakhir: Akun dinonaktifkan oleh Administrator.', 'warning');
+          addToast(
+            fresh.status === 'Nonaktif'
+              ? 'Sesi berakhir: Akun dinonaktifkan oleh Administrator.'
+              : 'Sesi berakhir: Role akun tidak lagi memiliki izin login.',
+            'warning'
+          );
         } else if (fresh) {
           setCurrentUser(fresh);
         }
@@ -175,6 +180,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       if (user.status === 'Nonaktif') {
         return { success: false, error: 'Akun Anda telah dinonaktifkan. Hubungi Administrator.' };
+      }
+
+      if (!canLoginRole(user.role)) {
+        storageService.addAuditLog({
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          action: 'Login Ditolak (Role Tidak Diizinkan)',
+          module: 'Autentikasi',
+          notes: `Upaya login role ${user.role} ditolak. Hanya Master, Koordinator, TL, dan QA yang dapat login.`,
+        });
+        return {
+          success: false,
+          error: `Akses login hanya diizinkan untuk role Master, Koordinator, TL, dan QA. Akun dengan role ${user.role} dapat menggunakan Portal Publik tanpa login.`,
+        };
       }
 
       const isValid = await verifyPassword(pass.trim(), user.salt, user.passwordHash);

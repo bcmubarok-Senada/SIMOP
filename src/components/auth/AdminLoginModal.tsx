@@ -12,7 +12,7 @@ interface AdminLoginModalProps {
 
 export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({ isOpen, onClose, onSuccess }) => {
   const { login } = useAuth();
-  const [identifier, setIdentifier] = useState('230297');
+  const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
@@ -23,11 +23,11 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({ isOpen, onClos
     setErrorMessage('');
 
     if (!identifier.trim()) {
-      setErrorMessage('Silakan masukkan NPP atau Email Administrator.');
+      setErrorMessage('Silakan masukkan NPP atau Email akun Anda.');
       return;
     }
     if (!password) {
-      setErrorMessage('Silakan masukkan kata sandi Administrator.');
+      setErrorMessage('Silakan masukkan kata sandi akun Anda.');
       return;
     }
 
@@ -48,7 +48,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({ isOpen, onClos
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title="Akses Mode Administrator"
+      title="Login Akun (Master / Koordinator / TL / QA)"
       maxWidth="md"
     >
       <div className="space-y-4 text-xs">
@@ -59,12 +59,26 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({ isOpen, onClos
           </div>
           <div>
             <h4 className="font-extrabold text-sm text-slate-100 flex items-center gap-1.5">
-              <span>Autentikasi Administrator</span>
+              <span>Autentikasi Akun Terotorisasi</span>
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
             </h4>
             <p className="text-[11px] text-slate-300 mt-0.5">
-              Masukkan kredensial administrator untuk mendapatkan hak akses mengubah jadwal, verifikasi persetujuan, dan konfigurasi sistem.
+              Login hanya dibuka untuk akun dengan hak akses:
             </p>
+            <div className="flex flex-wrap items-center gap-1.5 mt-2">
+              <span className="px-2 py-0.5 rounded-md bg-amber-400/20 border border-amber-300/40 text-amber-200 text-[10px] font-bold">
+                MASTER
+              </span>
+              <span className="px-2 py-0.5 rounded-md bg-purple-400/20 border border-purple-300/40 text-purple-200 text-[10px] font-bold">
+                KOORDINATOR
+              </span>
+              <span className="px-2 py-0.5 rounded-md bg-blue-400/20 border border-blue-300/40 text-blue-200 text-[10px] font-bold">
+                TL
+              </span>
+              <span className="px-2 py-0.5 rounded-md bg-teal-400/20 border border-teal-300/40 text-teal-200 text-[10px] font-bold">
+                QA
+              </span>
+            </div>
           </div>
         </div>
 
@@ -78,7 +92,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({ isOpen, onClos
         <form onSubmit={handleSubmit} className="space-y-3.5 pt-1">
           <div>
             <label className="block font-semibold text-slate-700 mb-1">
-              NPP atau Email Administrator *
+              NPP atau Email (Master / Koordinator / TL / QA) *
             </label>
             <div className="relative">
               <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
@@ -88,7 +102,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({ isOpen, onClos
                 type="text"
                 value={identifier}
                 onChange={e => setIdentifier(e.target.value)}
-                placeholder="NPP: 230297"
+                placeholder="Contoh: 230297 atau NPP/Email akun"
                 className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
                 required
               />
@@ -97,7 +111,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({ isOpen, onClos
 
           <div>
             <label className="block font-semibold text-slate-700 mb-1">
-              Kata Sandi Administrator *
+              Kata Sandi *
             </label>
             <div className="relative">
               <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
@@ -107,7 +121,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({ isOpen, onClos
                 type={showPassword ? 'text' : 'password'}
                 value={password}
                 onChange={e => setPassword(e.target.value)}
-                placeholder="Masukkan kata sandi admin"
+                placeholder="Masukkan kata sandi akun"
                 className="w-full pl-9 pr-10 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
                 required
               />
@@ -139,7 +153,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({ isOpen, onClos
                 <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
               ) : (
                 <>
-                  <span>Masuk Sebagai Admin</span>
+                  <span>Masuk Sistem</span>
                   <ArrowRight className="w-4 h-4" />
                 </>
               )}
