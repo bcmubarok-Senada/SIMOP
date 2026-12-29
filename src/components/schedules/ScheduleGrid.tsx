@@ -33,14 +33,16 @@ export const ScheduleGrid: React.FC = () => {
   const [isHistoryModalOpen, setIsHistoryModalOpen] = useState(false);
   const [isAdminLoginModalOpen, setIsAdminLoginModalOpen] = useState(false);
 
-  // Fullscreen Zoom-to-Fit state for the schedule matrix
+  // Fullscreen crisp responsive grid state (real DOM sizing — no blurry CSS transform scaling)
   const [isGridFullscreen, setIsGridFullscreen] = useState(false);
-  const [manualZoom, setManualZoom] = useState<number | null>(null);
-  const [fitScale, setFitScale] = useState<number>(1);
-  const [tableNaturalSize, setTableNaturalSize] = useState<{ width: number; height: number }>({
-    width: 0,
-    height: 0,
+  const [showQuotaInFullscreen, setShowQuotaInFullscreen] = useState(true);
+  const [densityScale, setDensityScale] = useState<number | null>(null); // null = Auto Pas Layar
+  const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>({
+    width: 1280,
+    height: 720,
   });
+  const [hoveredRowId, setHoveredRowId] = useState<string | null>(null);
+  const [hoveredDay, setHoveredDay] = useState<number | null>(null);
   const fullscreenViewportRef = useRef<HTMLDivElement | null>(null);
   const scheduleTableRef = useRef<HTMLTableElement | null>(null);
 
@@ -205,7 +207,7 @@ export const ScheduleGrid: React.FC = () => {
           shiftModalState.isOpen;
         if (!hasOpenOverlay) {
           setIsGridFullscreen(false);
-          setManualZoom(null);
+          setDensityScale(null);
         }
       }
     };
@@ -229,46 +231,44 @@ export const ScheduleGrid: React.FC = () => {
     shiftModalState.isOpen,
   ]);
 
-  // Measure table natural dimensions and compute optimal fit-to-screen zoom factor
+  // Track real fullscreen viewport size via ResizeObserver for crisp edge-to-edge DOM layout
   useEffect(() => {
     if (!isGridFullscreen) return;
 
-    const recalc = () => {
+    const measure = () => {
       const vp = fullscreenViewportRef.current;
-      const tbl = scheduleTableRef.current;
-      if (!vp || !tbl) return;
-
-      const availW = Math.max(vp.clientWidth - 20, 100);
-      const availH = Math.max(vp.clientHeight - 20, 100);
-      const naturalW = tbl.offsetWidth;
-      const naturalH = tbl.offsetHeight;
-
-      if (naturalW > 0 && naturalH > 0) {
-        setTableNaturalSize(prev =>
-          prev.width === naturalW && prev.height === naturalH
-            ? prev
-            : { width: naturalW, height: naturalH }
-        );
-        const computed = Math.min(availW / naturalW, availH / naturalH);
-        const clamped = Math.max(0.2, Math.min(computed, 1.35));
-        setFitScale(clamped);
+      if (!vp) return;
+      const w = vp.clientWidth;
+      const h = vp.clientHeight;
+      if (w > 0 && h > 0) {
+        setViewportSize(prev => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
       }
     };
 
-    const rafId = requestAnimationFrame(recalc);
-    const ro = new ResizeObserver(recalc);
+    const rafId = requestAnimationFrame(measure);
+    const ro = new ResizeObserver(measure);
     if (fullscreenViewportRef.current) ro.observe(fullscreenViewportRef.current);
-    if (scheduleTableRef.current) ro.observe(scheduleTableRef.current);
-    window.addEventListener('resize', recalc);
+    window.addEventListener('resize', measure);
 
     return () => {
       cancelAnimationFrame(rafId);
       ro.disconnect();
-      window.removeEventListener('resize', recalc);
+      window.removeEventListener('resize', measure);
     };
-  }, [isGridFullscreen, displayUsers.length, daysInMonth, scheduleCategory, selectedTeamFilter]);
+  }, [isGridFullscreen]);
 
-  const activeScale = manualZoom ?? fitScale;
+  // Smooth Ctrl/Cmd + Wheel zoom adjusts real row/font density instead of blurring
+  const handleFullscreenWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (!isGridFullscreen || !(e.ctrlKey || e.metaKey)) return;
+    e.preventDefault();
+    const delta = e.deltaY < 0 ? 0.08 : -0.08;
+    setDensityScale(prev => {
+      const base = prev ?? 1;
+      return Math.max(0.75, Math.min(1.6, Number((base + delta).toFixed(2))));
+    });
+  };
+
+  const activeZoomPct = Math.round((densityScale ?? 1) * 100);
 
   // Navigation handlers
   const handlePrevMonth = () => {
@@ -546,6 +546,51 @@ export const ScheduleGrid: React.FC = () => {
       .filter(code => !base.includes(code));
     return [...base, ...extras];
   }, [shiftRequirements]);
+
+  // Compute real, razor-sharp pixel dimensions for the fluid fullscreen table
+  const fullscreenLayout = useMemo(() => {
+    const padX = 16;
+    const padY = 12;
+    const availW = Math.max(viewportSize.width - padX, 320);
+    const availH = Math.max(viewportSize.height - padY, 240);
+    const scaleFactor = densityScale ?? 1;
+
+    // Name column stays readable and scales gently with screen width
+    const baseNameW = viewportSize.width < 900 ? 128 : viewportSize.width < 1280 ? 156 : 184;
+    const nameColW = Math.round(baseNameW * (scaleFactor > 1 ? 1 + (scaleFactor - 1) * 0.45 : 1));
+    const dayColW = Math.max(22, (availW - nameColW) / Math.max(daysInMonth, 1)) * (scaleFactor > 1 ? scaleFactor : 1);
+
+    const headerH = 34;
+    const quotaRowCount = scheduleCategory === 'PETUGAS' && showQuotaInFullscreen ? coreShifts.length + 2 : 0; // hdr + shifts + total
+    const quotaRowH = quotaRowCount > 0 ? Math.max(18, Math.min(23, Math.floor((availH * 0.27) / quotaRowCount))) : 0;
+    const footerH = quotaRowCount * quotaRowH;
+    const bodyAvailH = Math.max(availH - headerH - footerH, 120);
+    const userCount = Math.max(displayUsers.length, 1);
+
+    const autoRowH = Math.floor(bodyAvailH / userCount);
+    const clampedAutoRowH = Math.max(19, Math.min(autoRowH, 40));
+    const rowH = Math.round(clampedAutoRowH * scaleFactor);
+
+    const showSecondaryMeta = rowH >= 31;
+    const shiftFontSize = dayColW < 27 ? 8.5 : dayColW < 34 || rowH < 24 ? 9.5 : rowH < 30 ? 10.5 : 11;
+    const nameFontSize = rowH < 23 ? 9.5 : rowH < 29 ? 10.5 : 11.5;
+    const quotaFontSize = dayColW < 28 ? 8 : dayColW < 35 ? 9 : 10;
+    const needsHorizontalScroll = scaleFactor > 1.02 && nameColW + dayColW * daysInMonth > availW + 2;
+
+    return {
+      nameColW,
+      dayColW,
+      rowH,
+      quotaRowH,
+      headerH,
+      showSecondaryMeta,
+      shiftFontSize,
+      nameFontSize,
+      quotaFontSize,
+      needsHorizontalScroll,
+      showQuotaFooter: scheduleCategory === 'PETUGAS' && showQuotaInFullscreen,
+    };
+  }, [viewportSize, densityScale, daysInMonth, displayUsers.length, scheduleCategory, showQuotaInFullscreen, coreShifts.length]);
 
   const monthPrefix = `${year}-${String(month + 1).padStart(2, '0')}-`;
 
@@ -1112,98 +1157,137 @@ export const ScheduleGrid: React.FC = () => {
         </div>
       </div>
 
-      {/* Schedule Grid Table with Sticky Header, Sticky Employee Column & Fullscreen Zoom-to-Fit */}
+      {/* Schedule Grid Table — Normal scrollable view & Native crisp edge-to-edge Fullscreen */}
       <div
         className={
           isGridFullscreen
-            ? 'fixed inset-0 z-[45] bg-slate-50 flex flex-col animate-in fade-in duration-150'
+            ? 'fixed inset-0 z-[45] bg-white flex flex-col animate-in fade-in duration-150'
             : 'bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden'
         }
       >
-        {/* Top bar of the schedule box: title + Fullscreen / Zoom controls */}
+        {/* Top bar of the schedule box: title + Fullscreen / Smooth Density controls */}
         <div
-          className={`flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 border-b border-slate-200/80 print:hidden ${
-            isGridFullscreen ? 'bg-white shadow-xs shrink-0' : 'bg-slate-50/70'
+          className={`flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-b border-slate-200 print:hidden ${
+            isGridFullscreen ? 'bg-white shrink-0' : 'bg-slate-50/70'
           }`}
         >
           <div className="flex flex-wrap items-center gap-2 min-w-0">
             <Calendar className="w-4 h-4 text-indigo-600 shrink-0" />
-            <span className="text-xs font-bold text-slate-800 truncate">
-              Jadwal {scheduleCategory} &bull; {MONTH_NAMES_ID[month]} {year}
-            </span>
-            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
+            {isGridFullscreen ? (
+              <div className="flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-lg px-1 py-0.5">
+                <button
+                  type="button"
+                  onClick={handlePrevMonth}
+                  className="p-1 rounded hover:bg-white text-slate-600 transition"
+                  title="Bulan sebelumnya"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <span className="text-xs font-bold text-slate-800 px-1.5 whitespace-nowrap">
+                  {MONTH_NAMES_ID[month]} {year}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleNextMonth}
+                  className="p-1 rounded hover:bg-white text-slate-600 transition"
+                  title="Bulan berikutnya"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ) : (
+              <span className="text-xs font-bold text-slate-800 truncate">
+                Jadwal {scheduleCategory} &bull; {MONTH_NAMES_ID[month]} {year}
+              </span>
+            )}
+            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 whitespace-nowrap">
               {displayUsers.length} personil &bull; {daysInMonth} hari
             </span>
             {isGridFullscreen && scheduleCategory === 'PETUGAS' && (
-              <select
-                value={selectedTeamFilter}
-                onChange={e => setSelectedTeamFilter(e.target.value)}
-                className="py-1 px-2 bg-slate-50 border border-slate-200 rounded-lg text-[11px] font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
-              >
-                <option value="ALL">Semua Team (1-6)</option>
-                {allTeams.filter(t => t.type === 'PETUGAS').map(t => (
-                  <option key={t.id} value={t.id}>
-                    {t.name}
-                  </option>
-                ))}
-              </select>
+              <>
+                <select
+                  value={selectedTeamFilter}
+                  onChange={e => setSelectedTeamFilter(e.target.value)}
+                  className="py-1 px-2 bg-slate-50 border border-slate-200 rounded-lg text-[11px] font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                >
+                  <option value="ALL">Semua Team (1-6)</option>
+                  {allTeams.filter(t => t.type === 'PETUGAS').map(t => (
+                    <option key={t.id} value={t.id}>
+                      {t.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setShowQuotaInFullscreen(prev => !prev)}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold border transition ${
+                    showQuotaInFullscreen
+                      ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                      : 'bg-white text-slate-500 border-slate-200 hover:bg-slate-50'
+                  }`}
+                  title="Tampilkan atau sembunyikan baris Aktual/Kebutuhan agar baris personil lebih lega"
+                >
+                  <Layers className="w-3 h-3" />
+                  <span>Kuota</span>
+                </button>
+              </>
             )}
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
             {isGridFullscreen && (
               <>
-                <div className="flex items-center bg-slate-100 rounded-xl p-0.5 border border-slate-200">
+                <div
+                  className="hidden sm:flex items-center gap-1.5 bg-slate-100 rounded-xl px-2 py-1 border border-slate-200"
+                  title="Geser untuk memperbesar/memperkecil ukuran baris & teks secara halus (atau gunakan Ctrl + Scroll)"
+                >
                   <button
                     type="button"
                     onClick={() =>
-                      setManualZoom(prev => Math.max(0.2, Number(((prev ?? fitScale) - 0.1).toFixed(2))))
+                      setDensityScale(prev => Math.max(0.75, Number(((prev ?? 1) - 0.1).toFixed(2))))
                     }
-                    className="p-1.5 rounded-lg hover:bg-white text-slate-700 transition"
-                    title="Perkecil tampilan"
+                    className="p-0.5 rounded hover:bg-white text-slate-700 transition"
+                    title="Lebih padat"
                   >
                     <ZoomOut className="w-3.5 h-3.5" />
                   </button>
-                  <span className="px-2 text-[11px] font-mono font-bold text-slate-700 min-w-[52px] text-center">
-                    {Math.round(activeScale * 100)}%
-                  </span>
+                  <input
+                    type="range"
+                    min={75}
+                    max={150}
+                    step={5}
+                    value={activeZoomPct}
+                    onChange={e => setDensityScale(Number(e.target.value) / 100)}
+                    className="w-20 accent-indigo-600 cursor-pointer"
+                    aria-label="Kepadatan tampilan jadwal"
+                  />
                   <button
                     type="button"
                     onClick={() =>
-                      setManualZoom(prev => Math.min(2, Number(((prev ?? fitScale) + 0.1).toFixed(2))))
+                      setDensityScale(prev => Math.min(1.5, Number(((prev ?? 1) + 0.1).toFixed(2))))
                     }
-                    className="p-1.5 rounded-lg hover:bg-white text-slate-700 transition"
-                    title="Perbesar tampilan"
+                    className="p-0.5 rounded hover:bg-white text-slate-700 transition"
+                    title="Lebih lega"
                   >
                     <ZoomIn className="w-3.5 h-3.5" />
                   </button>
+                  <span className="text-[10px] font-mono font-bold text-slate-700 w-9 text-right">
+                    {activeZoomPct}%
+                  </span>
                 </div>
 
                 <button
                   type="button"
-                  onClick={() => setManualZoom(null)}
+                  onClick={() => setDensityScale(null)}
                   className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition ${
-                    manualZoom === null
+                    densityScale === null
                       ? 'bg-indigo-600 text-white border-indigo-700 shadow-2xs'
                       : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                   }`}
-                  title="Sesuaikan otomatis agar seluruh jadwal tampil tanpa scroll"
+                  title="Pas otomatis memenuhi layar secara tajam"
                 >
                   <Scan className="w-3.5 h-3.5" />
-                  <span>Auto Fit</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setManualZoom(1)}
-                  className={`px-2 py-1.5 rounded-xl text-[11px] font-bold border transition ${
-                    manualZoom === 1
-                      ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                  }`}
-                  title="Ukuran normal 100%"
-                >
-                  100%
+                  <span>Pas Layar</span>
                 </button>
               </>
             )}
@@ -1213,9 +1297,11 @@ export const ScheduleGrid: React.FC = () => {
               onClick={() => {
                 if (isGridFullscreen) {
                   setIsGridFullscreen(false);
-                  setManualZoom(null);
+                  setDensityScale(null);
+                  setHoveredRowId(null);
+                  setHoveredDay(null);
                 } else {
-                  setManualZoom(null);
+                  setDensityScale(null);
                   setIsGridFullscreen(true);
                 }
               }}
@@ -1227,7 +1313,7 @@ export const ScheduleGrid: React.FC = () => {
               title={
                 isGridFullscreen
                   ? 'Keluar dari tampilan fullscreen (Esc)'
-                  : 'Zoom jadwal fullscreen agar terlihat seluruhnya tanpa scroll'
+                  : 'Perluas jadwal memenuhi layar secara tajam'
               }
             >
               {isGridFullscreen ? (
@@ -1247,83 +1333,87 @@ export const ScheduleGrid: React.FC = () => {
 
         <div
           ref={fullscreenViewportRef}
+          onWheel={handleFullscreenWheel}
           className={
             isGridFullscreen
-              ? `flex-1 min-h-0 p-2.5 flex ${
-                  manualZoom === null
-                    ? 'items-center justify-center overflow-hidden'
-                    : 'items-start justify-start overflow-auto'
-                }`
+              ? `flex-1 min-h-0 px-2 py-1.5 overflow-y-auto ${
+                  fullscreenLayout.needsHorizontalScroll ? 'overflow-x-auto' : 'overflow-x-hidden'
+                } bg-white`
               : 'overflow-x-auto max-h-[600px] relative'
           }
         >
-          <div
+          <table
+            ref={scheduleTableRef}
+            className={`${
+              isGridFullscreen ? 'table-fixed w-full' : 'w-full'
+            } text-xs border-collapse`}
             style={
-              isGridFullscreen && tableNaturalSize.width > 0
+              isGridFullscreen && fullscreenLayout.needsHorizontalScroll
                 ? {
-                    width: `${Math.ceil(tableNaturalSize.width * activeScale)}px`,
-                    height: `${Math.ceil(tableNaturalSize.height * activeScale)}px`,
-                    position: 'relative',
-                    flexShrink: 0,
+                    width: `${Math.ceil(
+                      fullscreenLayout.nameColW + fullscreenLayout.dayColW * daysInMonth
+                    )}px`,
                   }
                 : undefined
             }
           >
-            <div
-              style={
-                isGridFullscreen
-                  ? {
-                      transform: `scale(${activeScale})`,
-                      transformOrigin: 'top left',
-                      display: 'inline-block',
+            {isGridFullscreen && (
+              <colgroup>
+                <col style={{ width: `${fullscreenLayout.nameColW}px` }} />
+                {daysArray.map(day => (
+                  <col
+                    key={`col-${day}`}
+                    style={
+                      fullscreenLayout.needsHorizontalScroll
+                        ? { width: `${fullscreenLayout.dayColW}px` }
+                        : undefined
                     }
-                  : undefined
-              }
-            >
-              <table
-                ref={scheduleTableRef}
-                className={`${isGridFullscreen ? 'w-max bg-white shadow-md rounded-lg overflow-hidden' : 'w-full'} text-xs border-collapse`}
-              >
-                {/* Sticky Header */}
-                <thead
-                  className={`${
-                    isGridFullscreen ? 'bg-slate-100' : 'sticky top-0 z-20 bg-slate-100 shadow-xs'
-                  } border-b border-slate-200`}
+                  />
+                ))}
+              </colgroup>
+            )}
+
+            {/* Sticky Header */}
+            <thead className="sticky top-0 z-20 bg-slate-100 border-b border-slate-200 shadow-2xs">
+              <tr>
+                <th
+                  className={`sticky left-0 z-30 bg-slate-100 text-left font-bold text-slate-800 border-r border-slate-200 ${
+                    isGridFullscreen ? 'px-2 py-1' : 'p-3 min-w-[200px]'
+                  }`}
+                  style={isGridFullscreen ? { height: `${fullscreenLayout.headerH}px` } : undefined}
                 >
-                  <tr>
-                    <th
-                      className={`${
-                        isGridFullscreen ? 'bg-slate-100' : 'sticky left-0 z-30 bg-slate-100'
-                      } p-3 min-w-[200px] text-left font-bold text-slate-800 border-r border-slate-200`}
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className={isGridFullscreen ? 'text-[11px] truncate' : ''}>
+                      Personil / Team
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isGridFullscreen) {
+                          setIsGridFullscreen(false);
+                          setDensityScale(null);
+                          setHoveredRowId(null);
+                          setHoveredDay(null);
+                        } else {
+                          setDensityScale(null);
+                          setIsGridFullscreen(true);
+                        }
+                      }}
+                      title={
+                        isGridFullscreen
+                          ? 'Keluar dari mode fullscreen (Esc)'
+                          : 'Perluas jadwal memenuhi layar secara tajam'
+                      }
+                      className="print:hidden p-1 rounded-lg bg-white hover:bg-indigo-50 text-indigo-600 border border-slate-200 hover:border-indigo-300 shadow-2xs transition shrink-0"
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span>Personil / Team</span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (isGridFullscreen) {
-                              setIsGridFullscreen(false);
-                              setManualZoom(null);
-                            } else {
-                              setManualZoom(null);
-                              setIsGridFullscreen(true);
-                            }
-                          }}
-                          title={
-                            isGridFullscreen
-                              ? 'Tutup mode fullscreen'
-                              : 'Zoom jadwal fullscreen tanpa scroll'
-                          }
-                          className="print:hidden p-1.5 rounded-lg bg-white hover:bg-indigo-50 text-indigo-600 border border-slate-200 hover:border-indigo-300 shadow-2xs transition"
-                        >
-                          {isGridFullscreen ? (
-                            <Minimize2 className="w-3.5 h-3.5" />
-                          ) : (
-                            <Maximize2 className="w-3.5 h-3.5" />
-                          )}
-                        </button>
-                      </div>
-                    </th>
+                      {isGridFullscreen ? (
+                        <Minimize2 className="w-3.5 h-3.5" />
+                      ) : (
+                        <Maximize2 className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  </div>
+                </th>
                 {daysArray.map(day => {
                   const dateStr = getDateStr(day);
                   const dayDate = new Date(year, month, day);
@@ -1334,10 +1424,13 @@ export const ScheduleGrid: React.FC = () => {
                     month === new Date().getMonth() &&
                     year === new Date().getFullYear();
                   const isSelectedDay = dateStr === selectedQuotaDate;
+                  const isColHovered = isGridFullscreen && hoveredDay === day;
 
                   return (
                     <th
                       key={day}
+                      onMouseEnter={isGridFullscreen ? () => setHoveredDay(day) : undefined}
+                      onMouseLeave={isGridFullscreen ? () => setHoveredDay(null) : undefined}
                       onClick={() => {
                         if (scheduleCategory === 'PETUGAS') {
                           setSelectedQuotaDate(dateStr);
@@ -1350,20 +1443,34 @@ export const ScheduleGrid: React.FC = () => {
                             : `Lihat detail Kebutuhan vs Aktual tanggal ${dateStr}`
                           : undefined
                       }
-                      className={`py-2 px-1 min-w-[44px] text-center border-r border-slate-200/60 font-semibold transition ${
+                      className={`text-center border-r border-slate-200/60 font-semibold transition-colors ${
+                        isGridFullscreen ? 'py-0.5 px-0' : 'py-2 px-1 min-w-[44px]'
+                      } ${
                         scheduleCategory === 'PETUGAS' ? 'cursor-pointer hover:bg-indigo-50' : ''
                       } ${
                         isSelectedDay && scheduleCategory === 'PETUGAS'
                           ? 'bg-indigo-600 text-white font-black'
+                          : isColHovered
+                          ? 'bg-indigo-100 text-indigo-900 font-bold'
                           : isCurrentDay
                           ? 'bg-indigo-100/90 text-indigo-900 font-black'
                           : isWeekend
-                          ? 'bg-slate-200/70 text-slate-700'
+                          ? 'bg-slate-200/75 text-slate-700'
                           : 'text-slate-600'
                       }`}
                     >
-                      <div className="text-[10px] opacity-85">{DAY_NAMES_ID[dayOfWeek]}</div>
-                      <div className="text-xs">{day}</div>
+                      <div
+                        className={`opacity-85 leading-none ${
+                          isGridFullscreen ? 'text-[8px]' : 'text-[10px]'
+                        }`}
+                      >
+                        {isGridFullscreen
+                          ? DAY_NAMES_ID[dayOfWeek].slice(0, 2)
+                          : DAY_NAMES_ID[dayOfWeek]}
+                      </div>
+                      <div className={`leading-tight ${isGridFullscreen ? 'text-[10px] font-bold' : 'text-xs'}`}>
+                        {day}
+                      </div>
                     </th>
                   );
                 })}
@@ -1378,81 +1485,138 @@ export const ScheduleGrid: React.FC = () => {
                   </td>
                 </tr>
               ) : (
-                displayUsers.map(user => (
-                  <tr key={user.id} className="hover:bg-slate-50/70 transition">
-                    {/* Sticky Employee Name & Team column */}
-                    <td className="sticky left-0 z-10 bg-white p-2.5 border-r border-slate-200 flex items-center justify-between gap-2 shadow-xs">
-                      <div className="truncate">
-                        <div className="font-bold text-slate-800 truncate">{user.name}</div>
-                        <div className="text-[10px] text-slate-400 font-mono">
-                          {user.npp} &bull; {user.teamId}
-                        </div>
-                      </div>
-                      <span className="text-[9px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-medium shrink-0">
-                        {user.jabatan.split(' ')[0]}
-                      </span>
-                    </td>
-
-                    {/* Day Cells */}
-                    {daysArray.map(day => {
-                      const shiftCode = getCellShift(user.id, day);
-                      const shiftMeta = shiftDefinitions[shiftCode] || storageService.getShiftMeta(shiftCode);
-
-                      const isModified = isCellModified(user.id, day);
-                      const isCellActive =
-                        activeCell?.userId === user.id &&
-                        activeCell?.date === getDateStr(day);
-
-                      return (
-                        <td
-                          key={day}
-                          onClick={() => handleCellClick(user.id, day)}
-                          className={`p-1 text-center border-r border-slate-100 relative select-none ${
-                            isAdmin && viewMode === 'ACTIVE'
-                              ? 'cursor-pointer hover:opacity-80'
-                              : ''
-                          }`}
-                        >
-                          <div
-                            className={`w-full py-1 rounded text-center font-bold text-[11px] border transition-all ${
-                              isCellActive ? 'ring-2 ring-indigo-600 scale-105 z-10' : ''
-                            }`}
-                            style={{
-                              backgroundColor: shiftMeta.hexBg || undefined,
-                              color: shiftMeta.hexText || undefined,
-                              borderColor: shiftMeta.hexBg ? `${shiftMeta.hexBg}99` : undefined,
-                            }}
-                          >
-                            <span>{shiftCode}</span>
-                            {/* Marker dot if modified from baseline */}
-                            {isModified && viewMode === 'ACTIVE' && (
-                              <span
-                                title="Jadwal telah berubah dari jadwal awal (misal akibat approval cuti/tukar)"
-                                className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-amber-500"
-                              />
+                displayUsers.map(user => {
+                  const isRowHovered = isGridFullscreen && hoveredRowId === user.id;
+                  return (
+                    <tr
+                      key={user.id}
+                      onMouseEnter={isGridFullscreen ? () => setHoveredRowId(user.id) : undefined}
+                      onMouseLeave={isGridFullscreen ? () => setHoveredRowId(null) : undefined}
+                      className={`transition-colors ${
+                        isRowHovered ? 'bg-indigo-50/70' : 'hover:bg-slate-50/70'
+                      }`}
+                      style={isGridFullscreen ? { height: `${fullscreenLayout.rowH}px` } : undefined}
+                    >
+                      {/* Sticky Employee Name & Team column */}
+                      <td
+                        title={`${user.name} (${user.npp} • ${user.teamId} • ${user.jabatan})`}
+                        className={`sticky left-0 z-10 border-r border-slate-200 transition-colors ${
+                          isRowHovered ? 'bg-indigo-50' : 'bg-white'
+                        } ${isGridFullscreen ? 'px-2 py-0' : 'p-2.5 shadow-xs'}`}
+                      >
+                        <div className="flex items-center justify-between gap-1.5 min-w-0">
+                          <div className="truncate min-w-0">
+                            <div
+                              className="font-bold text-slate-800 truncate leading-tight"
+                              style={
+                                isGridFullscreen
+                                  ? { fontSize: `${fullscreenLayout.nameFontSize}px` }
+                                  : undefined
+                              }
+                            >
+                              {user.name}
+                            </div>
+                            {(!isGridFullscreen || fullscreenLayout.showSecondaryMeta) && (
+                              <div className="text-[10px] text-slate-400 font-mono truncate leading-tight">
+                                {user.npp} &bull; {user.teamId}
+                              </div>
                             )}
                           </div>
-                        </td>
-                      );
-                    })}
-                  </tr>
-                ))
+                          {!isGridFullscreen && (
+                            <span className="text-[9px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-medium shrink-0">
+                              {user.jabatan.split(' ')[0]}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+
+                      {/* Day Cells */}
+                      {daysArray.map(day => {
+                        const shiftCode = getCellShift(user.id, day);
+                        const shiftMeta = shiftDefinitions[shiftCode] || storageService.getShiftMeta(shiftCode);
+
+                        const isModified = isCellModified(user.id, day);
+                        const isCellActive =
+                          activeCell?.userId === user.id &&
+                          activeCell?.date === getDateStr(day);
+                        const isColHovered = isGridFullscreen && hoveredDay === day;
+
+                        return (
+                          <td
+                            key={day}
+                            onMouseEnter={isGridFullscreen ? () => setHoveredDay(day) : undefined}
+                            onClick={() => handleCellClick(user.id, day)}
+                            title={`${user.name} • ${getDateStr(day)}: ${shiftCode}${shiftMeta?.name ? ` (${shiftMeta.name})` : ''}`}
+                            className={`text-center border-r border-slate-100 relative select-none transition-colors ${
+                              isGridFullscreen ? 'p-[1.5px]' : 'p-1'
+                            } ${isColHovered ? 'bg-indigo-50/60' : ''} ${
+                              isAdmin && viewMode === 'ACTIVE'
+                                ? 'cursor-pointer hover:brightness-95'
+                                : ''
+                            }`}
+                          >
+                            <div
+                              className={`w-full flex items-center justify-center rounded text-center font-bold border transition-all ${
+                                isGridFullscreen ? 'h-full leading-none px-0.5' : 'py-1 text-[11px]'
+                              } ${isCellActive ? 'ring-2 ring-indigo-600 scale-105 z-10' : ''}`}
+                              style={{
+                                backgroundColor: shiftMeta.hexBg || undefined,
+                                color: shiftMeta.hexText || undefined,
+                                borderColor: shiftMeta.hexBg ? `${shiftMeta.hexBg}99` : undefined,
+                                fontSize: isGridFullscreen
+                                  ? `${fullscreenLayout.shiftFontSize}px`
+                                  : undefined,
+                                minHeight: isGridFullscreen
+                                  ? `${Math.max(15, fullscreenLayout.rowH - 4)}px`
+                                  : undefined,
+                              }}
+                            >
+                              <span className="truncate">{shiftCode}</span>
+                              {/* Marker dot if modified from baseline */}
+                              {isModified && viewMode === 'ACTIVE' && (
+                                <span
+                                  title="Jadwal telah berubah dari jadwal awal (misal akibat approval cuti/tukar)"
+                                  className={`absolute rounded-full bg-amber-500 ${
+                                    isGridFullscreen
+                                      ? 'top-[2px] right-[2px] w-1 h-1'
+                                      : 'top-1 right-1 w-1.5 h-1.5'
+                                  }`}
+                                />
+                              )}
+                            </div>
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  );
+                })
               )}
             </tbody>
 
             {/* Unified Kebutuhan Per Shift vs Aktual inside the daily schedule grid (Visible to ALL users) */}
-            {scheduleCategory === 'PETUGAS' && (
-              <tfoot className="bg-slate-50 border-t-2 border-indigo-200 text-[10px]">
-                <tr className="bg-indigo-50/90 border-b border-indigo-200">
+            {scheduleCategory === 'PETUGAS' && (!isGridFullscreen || fullscreenLayout.showQuotaFooter) && (
+              <tfoot
+                className={`${
+                  isGridFullscreen ? 'sticky bottom-0 z-20' : ''
+                } bg-slate-50 border-t-2 border-indigo-200 text-[10px] shadow-[0_-1px_4px_rgba(15,23,42,0.06)]`}
+              >
+                <tr
+                  className="bg-indigo-50 border-b border-indigo-200"
+                  style={isGridFullscreen ? { height: `${fullscreenLayout.quotaRowH}px` } : undefined}
+                >
                   <td
-                    className="sticky left-0 z-10 bg-indigo-50 px-2.5 py-1.5 border-r border-indigo-200 font-bold text-indigo-900"
+                    className={`sticky left-0 z-10 bg-indigo-50 border-r border-indigo-200 font-bold text-indigo-900 ${
+                      isGridFullscreen ? 'px-2 py-0' : 'px-2.5 py-1.5'
+                    }`}
                   >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="flex items-center gap-1">
-                        <Layers className="w-3 h-3 text-indigo-600" />
-                        <span>Aktual / Kebutuhan</span>
+                    <div className="flex items-center justify-between gap-1 min-w-0">
+                      <span className="flex items-center gap-1 truncate">
+                        <Layers className="w-3 h-3 text-indigo-600 shrink-0" />
+                        <span className={isGridFullscreen ? 'text-[9.5px]' : ''}>
+                          Aktual / Butuh
+                        </span>
                       </span>
-                      {canEditReq ? (
+                      {!isGridFullscreen && (canEditReq ? (
                         <span className="text-[9px] font-semibold text-indigo-700 bg-white px-1.5 py-0.5 rounded border border-indigo-200">
                           Klik utk Edit
                         </span>
@@ -1461,7 +1625,7 @@ export const ScheduleGrid: React.FC = () => {
                           <Lock className="w-2.5 h-2.5" />
                           <span>Lihat</span>
                         </span>
-                      )}
+                      ))}
                     </div>
                   </td>
                   {daysArray.map(day => {
@@ -1479,9 +1643,11 @@ export const ScheduleGrid: React.FC = () => {
                             ? `Klik untuk mengatur kuota shift tanggal ${dateStr}`
                             : `Kuota shift tanggal ${dateStr}`
                         }
-                        className={`px-0.5 py-1 text-center border-r border-indigo-100 font-bold text-[9px] text-indigo-700 ${
-                          canEditReq ? 'cursor-pointer hover:bg-indigo-100' : ''
-                        } ${dateStr === selectedQuotaDate ? 'bg-indigo-200/70' : ''}`}
+                        className={`text-center border-r border-indigo-100 font-bold text-indigo-700 leading-none ${
+                          isGridFullscreen ? 'p-0 text-[8.5px]' : 'px-0.5 py-1 text-[9px]'
+                        } ${canEditReq ? 'cursor-pointer hover:bg-indigo-100' : ''} ${
+                          dateStr === selectedQuotaDate ? 'bg-indigo-200/70' : ''
+                        }`}
                       >
                         {hasCustom ? '★' : `${day}`}
                       </td>
@@ -1492,11 +1658,21 @@ export const ScheduleGrid: React.FC = () => {
                 {coreShifts.map(code => {
                   const meta = shiftDefinitions[code];
                   return (
-                    <tr key={`quota-${code}`} className="border-b border-slate-200/70">
-                      <td className="sticky left-0 z-10 bg-slate-50 px-2.5 py-1 border-r border-slate-200 font-bold text-slate-700">
-                        <div className="flex items-center justify-between gap-1.5">
+                    <tr
+                      key={`quota-${code}`}
+                      className="border-b border-slate-200/70 bg-slate-50"
+                      style={isGridFullscreen ? { height: `${fullscreenLayout.quotaRowH}px` } : undefined}
+                    >
+                      <td
+                        className={`sticky left-0 z-10 bg-slate-50 border-r border-slate-200 font-bold text-slate-700 ${
+                          isGridFullscreen ? 'px-2 py-0' : 'px-2.5 py-1'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1 min-w-0">
                           <span
-                            className="inline-flex items-center justify-center px-1.5 py-0.5 rounded font-extrabold text-[10px] border"
+                            className={`inline-flex items-center justify-center rounded font-extrabold border shrink-0 leading-none ${
+                              isGridFullscreen ? 'px-1 py-0.5 text-[8.5px]' : 'px-1.5 py-0.5 text-[10px]'
+                            }`}
                             style={{
                               backgroundColor: meta?.hexBg || '#f1f5f9',
                               color: meta?.hexText || '#334155',
@@ -1505,7 +1681,11 @@ export const ScheduleGrid: React.FC = () => {
                           >
                             {code}
                           </span>
-                          <span className="text-[10px] text-slate-500 font-medium truncate">
+                          <span
+                            className={`text-slate-500 font-medium truncate ${
+                              isGridFullscreen ? 'text-[9px]' : 'text-[10px]'
+                            }`}
+                          >
                             {meta?.name || code}
                           </span>
                         </div>
@@ -1540,11 +1720,22 @@ export const ScheduleGrid: React.FC = () => {
                                 ? `${code} (${dateStr}): Aktual ${actual} / Butuh ${req}. Klik untuk ubah kuota.`
                                 : `${code} (${dateStr}): Aktual ${actual} / Butuh ${req}`
                             }
-                            className={`p-0.5 text-center border-r border-slate-100 select-none ${
-                              canEditReq ? 'cursor-pointer hover:opacity-80' : 'cursor-default'
-                            } ${isSelected ? 'ring-1 ring-inset ring-indigo-500' : ''}`}
+                            className={`text-center border-r border-slate-100 select-none ${
+                              isGridFullscreen ? 'p-[1px]' : 'p-0.5'
+                            } ${canEditReq ? 'cursor-pointer hover:opacity-80' : 'cursor-default'} ${
+                              isSelected ? 'ring-1 ring-inset ring-indigo-500' : ''
+                            }`}
                           >
-                            <div className={`py-0.5 px-0.5 rounded border font-bold text-[10px] leading-tight ${cellTone}`}>
+                            <div
+                              className={`flex items-center justify-center rounded border font-bold leading-none ${
+                                isGridFullscreen ? 'h-full py-[1px]' : 'py-0.5 px-0.5 text-[10px]'
+                              } ${cellTone}`}
+                              style={
+                                isGridFullscreen
+                                  ? { fontSize: `${fullscreenLayout.quotaFontSize}px` }
+                                  : undefined
+                              }
+                            >
                               {actual}/{req}
                             </div>
                           </td>
@@ -1555,9 +1746,16 @@ export const ScheduleGrid: React.FC = () => {
                 })}
 
                 {/* Total Aktual / Total Kebutuhan Row */}
-                <tr className="bg-slate-100/90 font-extrabold text-slate-800">
-                  <td className="sticky left-0 z-10 bg-slate-100 px-2.5 py-1.5 border-r border-slate-200">
-                    Total Harian (Aktual / Butuh)
+                <tr
+                  className="bg-slate-100 font-extrabold text-slate-800"
+                  style={isGridFullscreen ? { height: `${fullscreenLayout.quotaRowH}px` } : undefined}
+                >
+                  <td
+                    className={`sticky left-0 z-10 bg-slate-100 border-r border-slate-200 truncate ${
+                      isGridFullscreen ? 'px-2 py-0 text-[9.5px]' : 'px-2.5 py-1.5'
+                    }`}
+                  >
+                    {isGridFullscreen ? 'Total Aktual/Butuh' : 'Total Harian (Aktual / Butuh)'}
                   </td>
                   {daysArray.map(day => {
                     const dateStr = getDateStr(day);
@@ -1586,9 +1784,16 @@ export const ScheduleGrid: React.FC = () => {
                           setSelectedQuotaDate(dateStr);
                           if (canEditReq) openQuotaModal(dateStr);
                         }}
-                        className={`px-0.5 py-1.5 text-center border-r border-slate-200 text-[10px] ${tone} ${
-                          canEditReq ? 'cursor-pointer hover:bg-indigo-50' : ''
-                        } ${dateStr === selectedQuotaDate ? 'bg-indigo-100/70' : ''}`}
+                        className={`text-center border-r border-slate-200 leading-none ${tone} ${
+                          isGridFullscreen ? 'p-0' : 'px-0.5 py-1.5 text-[10px]'
+                        } ${canEditReq ? 'cursor-pointer hover:bg-indigo-50' : ''} ${
+                          dateStr === selectedQuotaDate ? 'bg-indigo-100/70' : ''
+                        }`}
+                        style={
+                          isGridFullscreen
+                            ? { fontSize: `${fullscreenLayout.quotaFontSize}px` }
+                            : undefined
+                        }
                       >
                         {totAct}/{totReq}
                       </td>
@@ -1597,9 +1802,7 @@ export const ScheduleGrid: React.FC = () => {
                 </tr>
               </tfoot>
             )}
-              </table>
-            </div>
-          </div>
+          </table>
         </div>
       </div>
 
