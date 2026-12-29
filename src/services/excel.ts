@@ -1,5 +1,8 @@
 import * as XLSX from 'xlsx';
-import { ScheduleEntry, User, SenadaAssignment, Question, ExamSubmission } from '../types';
+import {
+  ScheduleEntry, User, SenadaAssignment, Question, ExamSubmission,
+  DailyShiftRequirementsMap, ShiftRequirement, ShiftMeta
+} from '../types';
 
 /**
  * Excel Utility for Import, Export, and Template Generation using sheetjs (xlsx)
@@ -157,6 +160,196 @@ export async function parseScheduleExcel(
     validCount: importedEntries.length,
     errors,
     importedEntries,
+  };
+}
+
+// 1B. DAILY SHIFT REQUIREMENTS TEMPLATE & IMPORT (Kebutuhan Per Shift vs Aktual Harian)
+export function downloadShiftRequirementsTemplate(
+  year: number,
+  month: number,
+  shiftCodes: string[],
+  shiftDefinitions?: Record<string, ShiftMeta>,
+  dailyMap: DailyShiftRequirementsMap = {},
+  globalReqs: ShiftRequirement[] = []
+): void {
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const globalMap = new Map<string, number>();
+  globalReqs.forEach(r => globalMap.set(r.shiftCode, r.requiredCount));
+
+  const rows: Record<string, string | number>[] = shiftCodes.map(code => {
+    const row: Record<string, string | number> = {
+      'Shift': code,
+      'Nama Shift': shiftDefinitions?.[code]?.name || code,
+    };
+    for (let d = 1; d <= daysInMonth; d++) {
+      const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      const override = dailyMap[dateStr]?.[code];
+      const val = typeof override === 'number' && !Number.isNaN(override)
+        ? override
+        : (globalMap.get(code) ?? 1);
+      row[`Tgl_${d}`] = val;
+    }
+    return row;
+  });
+
+  const worksheet = XLSX.utils.json_to_sheet(rows);
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, 'Kebutuhan_Harian');
+  downloadWorkbook(workbook, `Template_Kebutuhan_Shift_${year}_${month + 1}.xlsx`);
+}
+
+export interface DailyShiftRequirementsImportResult {
+  validDaysCount: number;
+  totalCells: number;
+  errors: { row: number; label: string; message: string }[];
+  dailyOverrides: DailyShiftRequirementsMap;
+}
+
+function normalizeExcelDate(raw: unknown): string | null {
+  if (raw === undefined || raw === null || raw === '') return null;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const parsed = XLSX.SSF.parse_date_code(raw);
+    if (parsed && parsed.y && parsed.m && parsed.d) {
+      return `${parsed.y}-${String(parsed.m).padStart(2, '0')}-${String(parsed.d).padStart(2, '0')}`;
+    }
+  }
+  const str = String(raw).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
+  const dmyMatch = str.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+  if (dmyMatch) {
+    const dd = dmyMatch[1].padStart(2, '0');
+    const mm = dmyMatch[2].padStart(2, '0');
+    const yyyy = dmyMatch[3];
+    return `${yyyy}-${mm}-${dd}`;
+  }
+  return null;
+}
+
+function parseQuotaCount(raw: unknown): number | null {
+  if (raw === undefined || raw === null) return null;
+  const str = String(raw).trim();
+  if (str === '') return null;
+  const num = Number(str);
+  if (!Number.isFinite(num) || num < 0 || !Number.isInteger(num) || num > 500) {
+    return NaN;
+  }
+  return num;
+}
+
+export async function parseShiftRequirementsExcel(
+  file: File,
+  validShifts: Set<string>,
+  year: number,
+  month: number
+): Promise<DailyShiftRequirementsImportResult> {
+  const data = await file.arrayBuffer();
+  const workbook = XLSX.read(data, { type: 'array' });
+  const firstSheetName = workbook.SheetNames[0];
+  const worksheet = workbook.Sheets[firstSheetName];
+  const jsonData: Record<string, unknown>[] = XLSX.utils.sheet_to_json(worksheet, { defval: '' });
+
+  const errors: { row: number; label: string; message: string }[] = [];
+  const dailyOverrides: DailyShiftRequirementsMap = {};
+  let totalCells = 0;
+
+  if (jsonData.length === 0) {
+    return { validDaysCount: 0, totalCells: 0, errors: [{ row: 1, label: '-', message: 'File Excel kosong.' }], dailyOverrides };
+  }
+
+  const firstHeaders = Object.keys(jsonData[0]).map(h => h.trim().toLowerCase());
+  const isDateRowLayout = firstHeaders.includes('tanggal') || firstHeaders.includes('date');
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+
+  if (isDateRowLayout) {
+    // Format B: baris per tanggal (Tanggal | P1 | P2 | P3 | P4 | P5 ...)
+    jsonData.forEach((row, idx) => {
+      const rowNum = idx + 2;
+      const normalizedRow: Record<string, unknown> = {};
+      Object.keys(row).forEach(k => {
+        normalizedRow[k.trim().toLowerCase()] = row[k];
+      });
+
+      const dateStr = normalizeExcelDate(normalizedRow['tanggal'] ?? normalizedRow['date']);
+      if (!dateStr) {
+        errors.push({ row: rowNum, label: String(normalizedRow['tanggal'] ?? normalizedRow['date'] ?? '-'), message: 'Format tanggal tidak valid (gunakan YYYY-MM-DD).' });
+        return;
+      }
+
+      Object.keys(row).forEach(origKey => {
+        const keyLower = origKey.trim().toLowerCase();
+        if (keyLower === 'tanggal' || keyLower === 'date' || keyLower === 'no' || keyLower === 'catatan') return;
+        const shiftCode = origKey.trim().toUpperCase();
+        if (!validShifts.has(shiftCode)) return;
+
+        const parsed = parseQuotaCount(row[origKey]);
+        if (parsed === null) return;
+        if (Number.isNaN(parsed)) {
+          errors.push({ row: rowNum, label: `${dateStr} / ${shiftCode}`, message: `Nilai "${String(row[origKey])}" harus bilangan bulat 0-500.` });
+          return;
+        }
+        if (!dailyOverrides[dateStr]) dailyOverrides[dateStr] = {};
+        dailyOverrides[dateStr][shiftCode] = parsed;
+        totalCells++;
+      });
+    });
+  } else {
+    // Format A (Template Resmi): baris per shift (Shift | Nama Shift | Tgl_1 .. Tgl_N)
+    jsonData.forEach((row, idx) => {
+      const rowNum = idx + 2;
+      const normalizedRow: Record<string, unknown> = {};
+      Object.keys(row).forEach(k => {
+        normalizedRow[k.trim().toLowerCase()] = row[k];
+      });
+
+      const rawShift =
+        normalizedRow['shift'] ??
+        normalizedRow['sift'] ??
+        normalizedRow['kode shift'] ??
+        normalizedRow['kode sift'] ??
+        normalizedRow['kode'];
+      const shiftCode = rawShift !== undefined && rawShift !== null ? String(rawShift).trim().toUpperCase() : '';
+
+      if (!shiftCode) {
+        errors.push({ row: rowNum, label: '-', message: 'Kolom Shift kosong.' });
+        return;
+      }
+      if (!validShifts.has(shiftCode)) {
+        errors.push({ row: rowNum, label: shiftCode, message: `Kode shift "${shiftCode}" tidak dikenali di master shift.` });
+        return;
+      }
+
+      for (let d = 1; d <= daysInMonth; d++) {
+        const padD = String(d).padStart(2, '0');
+        const rawVal =
+          normalizedRow[`tgl_${d}`] ??
+          normalizedRow[`tgl_${padD}`] ??
+          normalizedRow[`tgl ${d}`] ??
+          normalizedRow[`tgl ${padD}`] ??
+          normalizedRow[String(d)] ??
+          normalizedRow[padD];
+        const parsed = parseQuotaCount(rawVal);
+        if (parsed === null) continue;
+        if (Number.isNaN(parsed)) {
+          errors.push({
+            row: rowNum,
+            label: `${shiftCode} Tgl ${d}`,
+            message: `Nilai "${String(rawVal)}" harus bilangan bulat 0-500.`,
+          });
+          continue;
+        }
+        const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        if (!dailyOverrides[dateStr]) dailyOverrides[dateStr] = {};
+        dailyOverrides[dateStr][shiftCode] = parsed;
+        totalCells++;
+      }
+    });
+  }
+
+  return {
+    validDaysCount: Object.keys(dailyOverrides).length,
+    totalCells,
+    errors,
+    dailyOverrides,
   };
 }
 
@@ -429,7 +622,11 @@ export async function parseBankSoalExcel(file: File): Promise<{
 }
 
 // 6. PARSE SENADA EXCEL
-export async function parseSenadaExcel(file: File, users: User[]): Promise<{
+export async function parseSenadaExcel(
+  file: File,
+  users: User[],
+  allowedCategories?: string[]
+): Promise<{
   validCount: number;
   errors: { row: number; npp: string; message: string }[];
   assignments: SenadaAssignment[];
@@ -441,7 +638,11 @@ export async function parseSenadaExcel(file: File, users: User[]): Promise<{
 
   const errors: { row: number; npp: string; message: string }[] = [];
   const assignments: SenadaAssignment[] = [];
-  const validCategories = new Set(['PM', 'IP', 'IM']);
+  const validCategories = new Set(
+    (allowedCategories && allowedCategories.length > 0 ? allowedCategories : ['PM', 'IP', 'IM']).map(c =>
+      c.toUpperCase()
+    )
+  );
 
   jsonData.forEach((row, idx) => {
     const rowNum = idx + 2;
@@ -473,7 +674,7 @@ export async function parseSenadaExcel(file: File, users: User[]): Promise<{
     }
 
     if (!validCategories.has(catInput)) {
-      errors.push({ row: rowNum, npp: matchedUser.npp, message: `Kategori "${catInput}" tidak valid (hanya PM, IP, IM).` });
+      errors.push({ row: rowNum, npp: matchedUser.npp, message: `Kategori "${catInput}" tidak valid (gunakan: ${Array.from(validCategories).join(', ')}).` });
       return;
     }
 

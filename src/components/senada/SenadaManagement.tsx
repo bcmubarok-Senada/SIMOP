@@ -12,7 +12,8 @@ import {
   Layers, Calendar, ChevronLeft, ChevronRight, Download,
   Filter, Search, UserCheck, RefreshCw, CheckCircle2,
   PieChart, BarChart3, Users, Upload, FileSpreadsheet,
-  Grid, List, Sparkles, Check, AlertCircle, X, ShieldAlert, Plus, Edit2, Trash2
+  Grid, List, Sparkles, Check, AlertCircle, X, ShieldAlert, Plus, Edit2, Trash2,
+  RotateCcw, AlertTriangle
 } from 'lucide-react';
 import { Modal } from '../ui/Modal';
 import { AdminLoginModal } from '../auth/AdminLoginModal';
@@ -57,6 +58,17 @@ export const SenadaManagement: React.FC = () => {
   const [bulkDate, setBulkDate] = useState(() => selectedDailyDate);
   const [bulkTeamId, setBulkTeamId] = useState('ALL');
   const [bulkTargetCategory, setBulkTargetCategory] = useState<SenadaCategory>('PM');
+
+  // Reset Harian / Bulanan Modal state
+  const [resetModalState, setResetModalState] = useState<{
+    isOpen: boolean;
+    mode: 'DAILY' | 'MONTHLY';
+  }>({ isOpen: false, mode: 'DAILY' });
+  const [resetTargetDate, setResetTargetDate] = useState(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  });
+  const [resetTeamScope, setResetTeamScope] = useState<string>('ALL');
 
   // Dynamic Senada Categories state & modal
   const [senadaCategories, setSenadaCategories] = useState<SenadaCategoryMeta[]>(() =>
@@ -580,7 +592,11 @@ export const SenadaManagement: React.FC = () => {
     setIsImporting(true);
     try {
       await new Promise(resolve => setTimeout(resolve, 0));
-      const result = await parseSenadaExcel(file, allUsers);
+      const result = await parseSenadaExcel(
+        file,
+        allUsers,
+        senadaCategories.map(c => c.code)
+      );
       if (result.assignments.length === 0) {
         addToast('Tidak ada data penugasan Senada yang valid di file Excel.', 'error');
         return;
@@ -627,6 +643,73 @@ export const SenadaManagement: React.FC = () => {
         fileInputRef.current.value = '';
       }
     }
+  };
+
+  // Count how many plotting slots will be affected by Reset Harian / Bulanan
+  const resetTargetMonthPrefix = `${year}-${String(month + 1).padStart(2, '0')}-`;
+  const resetAffectedCount = useMemo(() => {
+    if (!resetModalState.isOpen) return 0;
+    return assignments.filter(a => {
+      const matchTeam = resetTeamScope === 'ALL' || a.teamId === resetTeamScope;
+      if (!matchTeam) return false;
+      if (resetModalState.mode === 'DAILY') {
+        return a.date === resetTargetDate;
+      }
+      return a.date.startsWith(resetTargetMonthPrefix);
+    }).length;
+  }, [assignments, resetModalState.isOpen, resetModalState.mode, resetTargetDate, resetTargetMonthPrefix, resetTeamScope]);
+
+  const openResetDailyModal = (preferredDate?: string) => {
+    if (!isAdmin) return;
+    setResetTargetDate(preferredDate || selectedDailyDate);
+    setResetTeamScope('ALL');
+    setResetModalState({ isOpen: true, mode: 'DAILY' });
+  };
+
+  const openResetMonthlyModal = () => {
+    if (!isAdmin) return;
+    setResetTeamScope('ALL');
+    setResetModalState({ isOpen: true, mode: 'MONTHLY' });
+  };
+
+  const handleConfirmResetSenada = () => {
+    if (!isAdmin || !currentUser) return;
+    const currentList = storageService.getSenadaAssignments();
+    const remaining = currentList.filter(a => {
+      const matchTeam = resetTeamScope === 'ALL' || a.teamId === resetTeamScope;
+      if (!matchTeam) return true;
+      if (resetModalState.mode === 'DAILY') {
+        return a.date !== resetTargetDate;
+      }
+      return !a.date.startsWith(resetTargetMonthPrefix);
+    });
+
+    const removedCount = currentList.length - remaining.length;
+    storageService.saveSenadaAssignments(remaining);
+
+    const scopeLabel = resetTeamScope === 'ALL' ? 'Semua Team' : resetTeamScope;
+    const periodLabel =
+      resetModalState.mode === 'DAILY'
+        ? `tanggal ${resetTargetDate}`
+        : `bulan ${MONTH_NAMES_ID[month]} ${year}`;
+
+    storageService.addAuditLog({
+      userId: currentUser.id,
+      userName: currentUser.name,
+      userRole: currentUser.role,
+      action: resetModalState.mode === 'DAILY' ? 'Reset Harian Kategori Senada' : 'Reset Bulanan Kategori Senada',
+      module: 'Kategori Senada',
+      notes: `Mereset ${removedCount} plotting kategori Senada (${scopeLabel}) pada ${periodLabel}.`,
+    });
+
+    setResetModalState(prev => ({ ...prev, isOpen: false }));
+    reloadData();
+    addToast(
+      removedCount > 0
+        ? `Berhasil mereset ${removedCount} plotting Kategori Senada (${scopeLabel}) pada ${periodLabel}.`
+        : `Tidak ada plotting Kategori Senada (${scopeLabel}) pada ${periodLabel}.`,
+      'info'
+    );
   };
 
   // Export to Excel (Full monthly schedule matrix)
@@ -730,6 +813,26 @@ export const SenadaManagement: React.FC = () => {
               >
                 <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
                 <span>Template Excel</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => openResetDailyModal(viewMode === 'DAILY' ? selectedDailyDate : undefined)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 rounded-xl text-xs font-bold shadow-2xs transition"
+                title="Reset plotting Kategori Senada untuk satu tanggal tertentu"
+              >
+                <RotateCcw className="w-3.5 h-3.5 text-amber-600" />
+                <span>Reset Harian</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={openResetMonthlyModal}
+                className="inline-flex items-center gap-1.5 px-3 py-2 bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 rounded-xl text-xs font-bold shadow-2xs transition"
+                title="Reset seluruh plotting Kategori Senada pada bulan yang sedang dipilih"
+              >
+                <Trash2 className="w-3.5 h-3.5 text-rose-600" />
+                <span>Reset Bulanan</span>
               </button>
             </>
           )}
@@ -1154,14 +1257,24 @@ export const SenadaManagement: React.FC = () => {
               </p>
             </div>
             {isAdmin && (
-              <button
-                type="button"
-                onClick={() => handleAutoDistribute(selectedDailyDate)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-bold transition"
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>Auto-Distribusi Tanggal Ini</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleAutoDistribute(selectedDailyDate)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-bold transition"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Auto-Distribusi Tanggal Ini</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openResetDailyModal(selectedDailyDate)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 rounded-xl text-xs font-bold transition"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 text-amber-600" />
+                  <span>Reset Tanggal Ini</span>
+                </button>
+              </div>
             )}
           </div>
 
@@ -1555,6 +1668,94 @@ export const SenadaManagement: React.FC = () => {
             </div>
           </div>
         </form>
+      </Modal>
+
+      {/* Modal: Konfirmasi Reset Harian / Bulanan Kategori Senada */}
+      <Modal
+        isOpen={resetModalState.isOpen && isAdmin}
+        onClose={() => setResetModalState(prev => ({ ...prev, isOpen: false }))}
+        title={
+          resetModalState.mode === 'DAILY'
+            ? 'Reset Harian Kategori Senada'
+            : `Reset Bulanan Kategori Senada (${MONTH_NAMES_ID[month]} ${year})`
+        }
+        maxWidth="sm"
+      >
+        <div className="space-y-4 text-xs">
+          <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 flex items-start gap-2.5">
+            <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-bold mb-1">
+                {resetModalState.mode === 'DAILY'
+                  ? 'Hapus plotting kategori untuk satu tanggal?'
+                  : `Hapus seluruh plotting kategori bulan ${MONTH_NAMES_ID[month]} ${year}?`}
+              </div>
+              <p className="text-[11px] leading-relaxed">
+                Tindakan ini hanya mengosongkan penugasan <strong>Kategori Senada</strong> agar dapat diplot ulang. Jadwal shift kerja petugas <strong>tidak berubah</strong>.
+              </p>
+            </div>
+          </div>
+
+          {resetModalState.mode === 'DAILY' && (
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Pilih Tanggal yang Direset *</label>
+              <input
+                type="date"
+                value={resetTargetDate}
+                onChange={e => setResetTargetDate(e.target.value)}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-800"
+              />
+            </div>
+          )}
+
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">Cakupan Team</label>
+            <select
+              value={resetTeamScope}
+              onChange={e => setResetTeamScope(e.target.value)}
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-medium text-slate-800"
+            >
+              <option value="ALL">Semua Team Petugas (Team 1-6)</option>
+              {allTeams.map(t => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between">
+            <span className="text-slate-600">Plotting yang akan direset:</span>
+            <span className={`font-black ${resetAffectedCount > 0 ? 'text-rose-600' : 'text-slate-400'}`}>
+              {resetAffectedCount} slot
+            </span>
+          </div>
+
+          <div className="pt-2 border-t border-slate-100 flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setResetModalState(prev => ({ ...prev, isOpen: false }))}
+              className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-medium"
+            >
+              Batal
+            </button>
+            <button
+              type="button"
+              disabled={resetAffectedCount === 0}
+              onClick={handleConfirmResetSenada}
+              className={`px-4 py-2 text-white rounded-xl font-bold shadow-sm disabled:opacity-50 inline-flex items-center gap-1.5 transition ${
+                resetModalState.mode === 'DAILY'
+                  ? 'bg-amber-600 hover:bg-amber-700'
+                  : 'bg-rose-600 hover:bg-rose-700'
+              }`}
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>
+                {resetModalState.mode === 'DAILY' ? 'Ya, Reset Harian' : 'Ya, Reset Bulanan'}
+              </span>
+            </button>
+          </div>
+        </div>
       </Modal>
 
       {/* Admin Login Modal for unauthorized edits */}

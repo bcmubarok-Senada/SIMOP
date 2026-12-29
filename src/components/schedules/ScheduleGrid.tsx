@@ -10,7 +10,9 @@ import {
   isAdminRole, canEditShiftRequirements
 } from '../../utils/constants';
 import {
-  exportSchedulesToExcel, downloadScheduleTemplate, parseScheduleExcel
+  exportSchedulesToExcel, downloadScheduleTemplate, parseScheduleExcel,
+  downloadShiftRequirementsTemplate, parseShiftRequirementsExcel,
+  DailyShiftRequirementsImportResult
 } from '../../services/excel';
 import {
   Calendar, ChevronLeft, ChevronRight, Download, Upload,
@@ -76,6 +78,13 @@ export const ScheduleGrid: React.FC = () => {
   });
   const [quotaModalDate, setQuotaModalDate] = useState<string | null>(null);
   const [quotaModalCounts, setQuotaModalCounts] = useState<Record<string, number>>({});
+
+  // Daily Shift Requirements Excel Upload Modal state
+  const [isQuotaImportModalOpen, setIsQuotaImportModalOpen] = useState(false);
+  const [quotaImportFile, setQuotaImportFile] = useState<File | null>(null);
+  const [quotaImportPreview, setQuotaImportPreview] = useState<DailyShiftRequirementsImportResult | null>(null);
+  const [isParsingQuotaExcel, setIsParsingQuotaExcel] = useState(false);
+  const [isImportingQuota, setIsImportingQuota] = useState(false);
 
   // Shift Reference add/edit modal state
   const [shiftModalState, setShiftModalState] = useState<{
@@ -565,6 +574,65 @@ export const ScheduleGrid: React.FC = () => {
     setQuotaModalDate(null);
     refreshData();
     addToast('Kuota default global berhasil diperbarui!', 'success');
+  };
+
+  // Daily Shift Requirements Excel Import Handlers
+  const handleQuotaFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setQuotaImportFile(file);
+    setQuotaImportPreview(null);
+    setIsParsingQuotaExcel(true);
+
+    try {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const validShifts = new Set([
+        ...coreShifts.map(c => c.toUpperCase()),
+        ...Object.keys(shiftDefinitions).map(c => c.toUpperCase()),
+      ]);
+      const result = await parseShiftRequirementsExcel(file, validShifts, year, month);
+      setQuotaImportPreview(result);
+    } catch (err: any) {
+      addToast(`Gagal membaca file Excel kebutuhan shift: ${err?.message || 'Format berkas tidak valid'}`, 'error');
+      setQuotaImportFile(null);
+    } finally {
+      setIsParsingQuotaExcel(false);
+    }
+  };
+
+  const handleConfirmQuotaImport = async () => {
+    if (!quotaImportPreview || !canEditReq || !currentUser || isImportingQuota) return;
+    if (quotaImportPreview.validDaysCount === 0) return;
+
+    setIsImportingQuota(true);
+    try {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const currentMap = storageService.getDailyShiftRequirements();
+      const mergedMap = { ...currentMap };
+      Object.entries(quotaImportPreview.dailyOverrides).forEach(([dateStr, counts]) => {
+        mergedMap[dateStr] = { ...(mergedMap[dateStr] || {}), ...counts };
+      });
+      storageService.saveDailyShiftRequirements(mergedMap);
+
+      storageService.addAuditLog({
+        userId: currentUser.id,
+        userName: currentUser.name,
+        userRole: currentUser.role,
+        action: 'Import Excel Kebutuhan Shift Harian',
+        module: 'Sistem Jadwal',
+        notes: `Import kebutuhan shift dari ${quotaImportFile?.name || 'Excel'}: ${quotaImportPreview.validDaysCount} tanggal, ${quotaImportPreview.totalCells} nilai diperbarui.`,
+      });
+
+      const daysUpdated = quotaImportPreview.validDaysCount;
+      const cellsUpdated = quotaImportPreview.totalCells;
+      setIsQuotaImportModalOpen(false);
+      setQuotaImportFile(null);
+      setQuotaImportPreview(null);
+      refreshData();
+      addToast(`Berhasil mengimpor kebutuhan shift harian (${daysUpdated} tanggal, ${cellsUpdated} nilai)!`, 'success');
+    } finally {
+      setIsImportingQuota(false);
+    }
   };
 
   // Excel Export Handler
@@ -1435,6 +1503,19 @@ export const ScheduleGrid: React.FC = () => {
                   </button>
                   <button
                     type="button"
+                    onClick={() => {
+                      setQuotaImportFile(null);
+                      setQuotaImportPreview(null);
+                      setIsQuotaImportModalOpen(true);
+                    }}
+                    className="px-3 py-1.5 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold flex items-center gap-1.5 transition"
+                    title="Upload Excel kebutuhan shift harian"
+                  >
+                    <Upload className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Upload Excel Kuota</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setIsRequirementModalOpen(true)}
                     className="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-bold flex items-center gap-1.5 transition"
                   >
@@ -1771,6 +1852,144 @@ export const ScheduleGrid: React.FC = () => {
               className="w-full py-1.5 text-slate-500 hover:text-slate-800 font-medium"
             >
               Batal
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Modal: Upload Excel Kebutuhan Per Shift Harian (Master, Koordinator, TL) */}
+      <Modal
+        isOpen={isQuotaImportModalOpen && canEditReq}
+        onClose={() => {
+          if (!isImportingQuota && !isParsingQuotaExcel) {
+            setIsQuotaImportModalOpen(false);
+          }
+        }}
+        title="Upload Excel Kebutuhan Shift Harian"
+        maxWidth="lg"
+      >
+        <div className="space-y-4 text-xs">
+          <div className="p-4 rounded-xl bg-emerald-50/70 border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <span className="font-bold text-emerald-900 block">
+                Download Template Kebutuhan ({MONTH_NAMES_ID[month]} {year})
+              </span>
+              <span className="text-emerald-700 text-[11px] block mt-0.5">
+                Mendukung format matriks resmi (baris = Shift, kolom = Tgl_1..Tgl_{daysInMonth}) atau format per tanggal (kolom Tanggal + P1..P5).
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                downloadShiftRequirementsTemplate(
+                  year,
+                  month,
+                  coreShifts,
+                  shiftDefinitions,
+                  dailyShiftReqs,
+                  shiftRequirements
+                );
+                addToast('Template Excel kebutuhan shift berhasil diunduh.', 'success');
+              }}
+              className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold flex items-center gap-1.5 shadow-2xs shrink-0 transition"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Download Template</span>
+            </button>
+          </div>
+
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1.5">
+              Pilih Berkas Excel Kebutuhan Harian (.xlsx / .xls / .csv)
+            </label>
+            <input
+              type="file"
+              accept=".xlsx, .xls, .csv"
+              disabled={isParsingQuotaExcel || isImportingQuota}
+              onChange={handleQuotaFileChange}
+              className="w-full p-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
+            />
+          </div>
+
+          {isParsingQuotaExcel && (
+            <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-100 flex items-center gap-2 text-indigo-700 font-semibold">
+              <Loader2 className="w-4 h-4 animate-spin" />
+              <span>Membaca dan memvalidasi berkas kebutuhan harian...</span>
+            </div>
+          )}
+
+          {quotaImportPreview && !isParsingQuotaExcel && (
+            <div className="space-y-3 pt-1">
+              <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-indigo-50 border border-indigo-100">
+                <span className="font-bold text-indigo-900">
+                  Siap Disimpan: {quotaImportPreview.validDaysCount} tanggal ({quotaImportPreview.totalCells} nilai shift)
+                </span>
+                <span className="text-[11px] font-semibold text-indigo-700">
+                  {quotaImportPreview.errors.length} kesalahan ditemukan
+                </span>
+              </div>
+
+              {quotaImportPreview.validDaysCount > 0 && (
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5 max-h-40 overflow-y-auto">
+                  <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                    Pratinjau Data Valid (maks. 8 tanggal pertama):
+                  </div>
+                  {Object.entries(quotaImportPreview.dailyOverrides)
+                    .sort(([a], [b]) => a.localeCompare(b))
+                    .slice(0, 8)
+                    .map(([dateStr, counts]) => (
+                      <div key={dateStr} className="text-[11px] flex items-center justify-between gap-2 border-b border-slate-100 pb-1 last:border-0 last:pb-0">
+                        <span className="font-mono font-bold text-slate-700">{dateStr}</span>
+                        <span className="text-slate-600">
+                          {Object.entries(counts).map(([k, v]) => `${k}: ${v}`).join(' • ')}
+                        </span>
+                      </div>
+                    ))}
+                </div>
+              )}
+
+              {quotaImportPreview.errors.length > 0 && (
+                <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-rose-700 space-y-1 max-h-36 overflow-y-auto">
+                  <div className="font-bold text-xs flex items-center gap-1">
+                    <AlertTriangle className="w-3.5 h-3.5" />
+                    <span>Catatan Kesalahan:</span>
+                  </div>
+                  {quotaImportPreview.errors.slice(0, 50).map((err, i) => (
+                    <div key={i} className="text-[11px]">
+                      Baris {err.row} ({err.label}): {err.message}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="text-[11px] text-slate-500">
+            Catatan: Hanya tanggal dan shift yang terisi pada file Excel yang akan diperbarui; kuota lain tetap dipertahankan.
+          </div>
+
+          <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
+            <button
+              type="button"
+              disabled={isImportingQuota || isParsingQuotaExcel}
+              onClick={() => setIsQuotaImportModalOpen(false)}
+              className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-medium disabled:opacity-50"
+            >
+              Batal
+            </button>
+            <button
+              type="button"
+              disabled={
+                !quotaImportPreview ||
+                quotaImportPreview.validDaysCount === 0 ||
+                isImportingQuota ||
+                isParsingQuotaExcel
+              }
+              onClick={handleConfirmQuotaImport}
+              className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold shadow-sm disabled:opacity-50 inline-flex items-center gap-1.5"
+            >
+              {isImportingQuota && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>{isImportingQuota ? 'Menyimpan...' : 'Konfirmasi & Simpan Kuota Harian'}</span>
             </button>
           </div>
         </div>
