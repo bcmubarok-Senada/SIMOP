@@ -18,7 +18,8 @@ import {
   Calendar, ChevronLeft, ChevronRight, Download, Upload,
   Printer, Copy, FileText, Check, AlertTriangle, Layers,
   Search, SlidersHorizontal, RefreshCw, Plus, Trash2, Eye,
-  History, KeyRound, Edit2, Loader2, Lock
+  History, KeyRound, Edit2, Loader2, Lock,
+  Maximize2, Minimize2, ZoomIn, ZoomOut, Scan
 } from 'lucide-react';
 import { Modal } from '../ui/Modal';
 import { ScheduleHistoryModal } from './ScheduleHistoryModal';
@@ -31,6 +32,17 @@ export const ScheduleGrid: React.FC = () => {
   const canEditReq = currentUser ? canEditShiftRequirements(currentUser.role) : false;
   const [isHistoryModalOpen, setIsHistoryModalOpen] = useState(false);
   const [isAdminLoginModalOpen, setIsAdminLoginModalOpen] = useState(false);
+
+  // Fullscreen Zoom-to-Fit state for the schedule matrix
+  const [isGridFullscreen, setIsGridFullscreen] = useState(false);
+  const [manualZoom, setManualZoom] = useState<number | null>(null);
+  const [fitScale, setFitScale] = useState<number>(1);
+  const [tableNaturalSize, setTableNaturalSize] = useState<{ width: number; height: number }>({
+    width: 0,
+    height: 0,
+  });
+  const fullscreenViewportRef = useRef<HTMLDivElement | null>(null);
+  const scheduleTableRef = useRef<HTMLTableElement | null>(null);
 
   // Selected schedule category tab: PETUGAS, TL, QA
   const [scheduleCategory, setScheduleCategory] = useState<ScheduleCategory>(() => {
@@ -170,6 +182,93 @@ export const ScheduleGrid: React.FC = () => {
       return matchTeam && matchSearch;
     });
   }, [categoryUsers, selectedTeamFilter, searchEmployee]);
+
+  // Close fullscreen on Escape (only if no inner popup/modal is open) and lock body scroll
+  useEffect(() => {
+    if (!isGridFullscreen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        const hasOpenOverlay =
+          Boolean(activeCell) ||
+          Boolean(quotaModalDate) ||
+          isRequirementModalOpen ||
+          isQuotaImportModalOpen ||
+          isBulkModalOpen ||
+          isImportModalOpen ||
+          isResetModalOpen ||
+          isRestoreBaselineModalOpen ||
+          isHistoryModalOpen ||
+          isAdminLoginModalOpen ||
+          shiftModalState.isOpen;
+        if (!hasOpenOverlay) {
+          setIsGridFullscreen(false);
+          setManualZoom(null);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [
+    isGridFullscreen,
+    activeCell,
+    quotaModalDate,
+    isRequirementModalOpen,
+    isQuotaImportModalOpen,
+    isBulkModalOpen,
+    isImportModalOpen,
+    isResetModalOpen,
+    isRestoreBaselineModalOpen,
+    isHistoryModalOpen,
+    isAdminLoginModalOpen,
+    shiftModalState.isOpen,
+  ]);
+
+  // Measure table natural dimensions and compute optimal fit-to-screen zoom factor
+  useEffect(() => {
+    if (!isGridFullscreen) return;
+
+    const recalc = () => {
+      const vp = fullscreenViewportRef.current;
+      const tbl = scheduleTableRef.current;
+      if (!vp || !tbl) return;
+
+      const availW = Math.max(vp.clientWidth - 20, 100);
+      const availH = Math.max(vp.clientHeight - 20, 100);
+      const naturalW = tbl.offsetWidth;
+      const naturalH = tbl.offsetHeight;
+
+      if (naturalW > 0 && naturalH > 0) {
+        setTableNaturalSize(prev =>
+          prev.width === naturalW && prev.height === naturalH
+            ? prev
+            : { width: naturalW, height: naturalH }
+        );
+        const computed = Math.min(availW / naturalW, availH / naturalH);
+        const clamped = Math.max(0.2, Math.min(computed, 1.35));
+        setFitScale(clamped);
+      }
+    };
+
+    const rafId = requestAnimationFrame(recalc);
+    const ro = new ResizeObserver(recalc);
+    if (fullscreenViewportRef.current) ro.observe(fullscreenViewportRef.current);
+    if (scheduleTableRef.current) ro.observe(scheduleTableRef.current);
+    window.addEventListener('resize', recalc);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      ro.disconnect();
+      window.removeEventListener('resize', recalc);
+    };
+  }, [isGridFullscreen, displayUsers.length, daysInMonth, scheduleCategory, selectedTeamFilter]);
+
+  const activeScale = manualZoom ?? fitScale;
 
   // Navigation handlers
   const handlePrevMonth = () => {
@@ -1013,16 +1112,218 @@ export const ScheduleGrid: React.FC = () => {
         </div>
       </div>
 
-      {/* Schedule Grid Table with Sticky Header & Sticky Employee Column */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
-        <div className="overflow-x-auto max-h-[600px] relative">
-          <table className="w-full text-xs border-collapse">
-            {/* Sticky Header */}
-            <thead className="sticky top-0 z-20 bg-slate-100 border-b border-slate-200 shadow-xs">
-              <tr>
-                <th className="sticky left-0 z-30 bg-slate-100 p-3 min-w-[200px] text-left font-bold text-slate-800 border-r border-slate-200">
-                  Personil / Team
-                </th>
+      {/* Schedule Grid Table with Sticky Header, Sticky Employee Column & Fullscreen Zoom-to-Fit */}
+      <div
+        className={
+          isGridFullscreen
+            ? 'fixed inset-0 z-[45] bg-slate-50 flex flex-col animate-in fade-in duration-150'
+            : 'bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden'
+        }
+      >
+        {/* Top bar of the schedule box: title + Fullscreen / Zoom controls */}
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 border-b border-slate-200/80 print:hidden ${
+            isGridFullscreen ? 'bg-white shadow-xs shrink-0' : 'bg-slate-50/70'
+          }`}
+        >
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <Calendar className="w-4 h-4 text-indigo-600 shrink-0" />
+            <span className="text-xs font-bold text-slate-800 truncate">
+              Jadwal {scheduleCategory} &bull; {MONTH_NAMES_ID[month]} {year}
+            </span>
+            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
+              {displayUsers.length} personil &bull; {daysInMonth} hari
+            </span>
+            {isGridFullscreen && scheduleCategory === 'PETUGAS' && (
+              <select
+                value={selectedTeamFilter}
+                onChange={e => setSelectedTeamFilter(e.target.value)}
+                className="py-1 px-2 bg-slate-50 border border-slate-200 rounded-lg text-[11px] font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+              >
+                <option value="ALL">Semua Team (1-6)</option>
+                {allTeams.filter(t => t.type === 'PETUGAS').map(t => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {isGridFullscreen && (
+              <>
+                <div className="flex items-center bg-slate-100 rounded-xl p-0.5 border border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setManualZoom(prev => Math.max(0.2, Number(((prev ?? fitScale) - 0.1).toFixed(2))))
+                    }
+                    className="p-1.5 rounded-lg hover:bg-white text-slate-700 transition"
+                    title="Perkecil tampilan"
+                  >
+                    <ZoomOut className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="px-2 text-[11px] font-mono font-bold text-slate-700 min-w-[52px] text-center">
+                    {Math.round(activeScale * 100)}%
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setManualZoom(prev => Math.min(2, Number(((prev ?? fitScale) + 0.1).toFixed(2))))
+                    }
+                    className="p-1.5 rounded-lg hover:bg-white text-slate-700 transition"
+                    title="Perbesar tampilan"
+                  >
+                    <ZoomIn className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setManualZoom(null)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition ${
+                    manualZoom === null
+                      ? 'bg-indigo-600 text-white border-indigo-700 shadow-2xs'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                  title="Sesuaikan otomatis agar seluruh jadwal tampil tanpa scroll"
+                >
+                  <Scan className="w-3.5 h-3.5" />
+                  <span>Auto Fit</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setManualZoom(1)}
+                  className={`px-2 py-1.5 rounded-xl text-[11px] font-bold border transition ${
+                    manualZoom === 1
+                      ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                  title="Ukuran normal 100%"
+                >
+                  100%
+                </button>
+              </>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                if (isGridFullscreen) {
+                  setIsGridFullscreen(false);
+                  setManualZoom(null);
+                } else {
+                  setManualZoom(null);
+                  setIsGridFullscreen(true);
+                }
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] font-bold border transition shadow-2xs ${
+                isGridFullscreen
+                  ? 'bg-rose-600 hover:bg-rose-700 text-white border-rose-700'
+                  : 'bg-indigo-600 hover:bg-indigo-700 text-white border-indigo-700'
+              }`}
+              title={
+                isGridFullscreen
+                  ? 'Keluar dari tampilan fullscreen (Esc)'
+                  : 'Zoom jadwal fullscreen agar terlihat seluruhnya tanpa scroll'
+              }
+            >
+              {isGridFullscreen ? (
+                <>
+                  <Minimize2 className="w-3.5 h-3.5" />
+                  <span>Keluar</span>
+                </>
+              ) : (
+                <>
+                  <Maximize2 className="w-3.5 h-3.5" />
+                  <span>Fullscreen</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+
+        <div
+          ref={fullscreenViewportRef}
+          className={
+            isGridFullscreen
+              ? `flex-1 min-h-0 p-2.5 flex ${
+                  manualZoom === null
+                    ? 'items-center justify-center overflow-hidden'
+                    : 'items-start justify-start overflow-auto'
+                }`
+              : 'overflow-x-auto max-h-[600px] relative'
+          }
+        >
+          <div
+            style={
+              isGridFullscreen && tableNaturalSize.width > 0
+                ? {
+                    width: `${Math.ceil(tableNaturalSize.width * activeScale)}px`,
+                    height: `${Math.ceil(tableNaturalSize.height * activeScale)}px`,
+                    position: 'relative',
+                    flexShrink: 0,
+                  }
+                : undefined
+            }
+          >
+            <div
+              style={
+                isGridFullscreen
+                  ? {
+                      transform: `scale(${activeScale})`,
+                      transformOrigin: 'top left',
+                      display: 'inline-block',
+                    }
+                  : undefined
+              }
+            >
+              <table
+                ref={scheduleTableRef}
+                className={`${isGridFullscreen ? 'w-max bg-white shadow-md rounded-lg overflow-hidden' : 'w-full'} text-xs border-collapse`}
+              >
+                {/* Sticky Header */}
+                <thead
+                  className={`${
+                    isGridFullscreen ? 'bg-slate-100' : 'sticky top-0 z-20 bg-slate-100 shadow-xs'
+                  } border-b border-slate-200`}
+                >
+                  <tr>
+                    <th
+                      className={`${
+                        isGridFullscreen ? 'bg-slate-100' : 'sticky left-0 z-30 bg-slate-100'
+                      } p-3 min-w-[200px] text-left font-bold text-slate-800 border-r border-slate-200`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span>Personil / Team</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isGridFullscreen) {
+                              setIsGridFullscreen(false);
+                              setManualZoom(null);
+                            } else {
+                              setManualZoom(null);
+                              setIsGridFullscreen(true);
+                            }
+                          }}
+                          title={
+                            isGridFullscreen
+                              ? 'Tutup mode fullscreen'
+                              : 'Zoom jadwal fullscreen tanpa scroll'
+                          }
+                          className="print:hidden p-1.5 rounded-lg bg-white hover:bg-indigo-50 text-indigo-600 border border-slate-200 hover:border-indigo-300 shadow-2xs transition"
+                        >
+                          {isGridFullscreen ? (
+                            <Minimize2 className="w-3.5 h-3.5" />
+                          ) : (
+                            <Maximize2 className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    </th>
                 {daysArray.map(day => {
                   const dateStr = getDateStr(day);
                   const dayDate = new Date(year, month, day);
@@ -1296,7 +1597,9 @@ export const ScheduleGrid: React.FC = () => {
                 </tr>
               </tfoot>
             )}
-          </table>
+              </table>
+            </div>
+          </div>
         </div>
       </div>
 
