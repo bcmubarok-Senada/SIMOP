@@ -116,6 +116,10 @@ export interface ShiftRequirement {
   requiredCount: number;
 }
 
+export interface DailyShiftRequirementsMap {
+  [date: string]: Record<string, number>;
+}
+
 export type ApprovalType =
   | 'Cuti'
   | 'Izin'
@@ -158,6 +162,12 @@ export interface ApprovalRequest {
   requestedShift?: string;
   currentCategory?: SenadaCategoryCode | string;
   requestedCategory?: SenadaCategoryCode | string;
+  // Flagging info for automatic Senada category update on Tukar Jadwal / Perubahan Shift
+  includeCategoryChange?: boolean;
+  currentCategoryA?: string;
+  requestedCategoryA?: string;
+  currentCategoryB?: string;
+  requestedCategoryB?: string;
   // Reviewer info
   reviewedByUserId?: string;
   reviewedByUserName?: string;
@@ -167,8 +177,19 @@ export interface ApprovalRequest {
   updatedAt: string;
 }
 
-export type SenadaCategoryCode = 'PM' | 'IP' | 'IM';
+export type SenadaCategoryCode = 'PM' | 'IP' | 'IM' | string;
 export type SenadaCategory = SenadaCategoryCode;
+
+export interface SenadaCategoryMeta {
+  code: string;
+  name: string;
+  description: string;
+  hexBg: string;
+  hexText: string;
+  colorBg?: string;
+  colorBadge?: string;
+  isSystemDefault?: boolean;
+}
 
 export interface SenadaAssignment {
   id: string;

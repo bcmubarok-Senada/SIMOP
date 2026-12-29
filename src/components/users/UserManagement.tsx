@@ -2,13 +2,14 @@ import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { storageService } from '../../services/storage';
 import { User, RoleType, UserStatus } from '../../types';
-import { getRoleBadgeClass, canLoginRole } from '../../utils/constants';
+import { getRoleBadgeClass, canLoginRole, isMasterRole } from '../../utils/constants';
 import { hashPassword, generateSalt } from '../../utils/crypto';
 import { parseUserExcel, downloadUserTemplate, exportUsersToExcel } from '../../services/excel';
 import {
   UserPlus, Search, Edit2, Trash2, KeyRound,
-  CheckCircle2, XCircle, Eye, ShieldAlert, Users,
-  Check, Filter, Shield, Upload, Download, FileSpreadsheet, Camera
+  CheckCircle2, XCircle, Eye, EyeOff, ShieldAlert, Users,
+  Check, Filter, Shield, Upload, Download, FileSpreadsheet, Camera,
+  Copy, RotateCcw
 } from 'lucide-react';
 import { Modal } from '../ui/Modal';
 
@@ -20,11 +21,19 @@ export const UserManagement: React.FC = () => {
   const [users, setUsers] = useState<User[]>(() => storageService.getUsers());
   const [teams, setTeams] = useState(() => storageService.getTeams());
   const [isImporting, setIsImporting] = useState(false);
+  const isMaster = currentUser ? isMasterRole(currentUser.role) : false;
+  const [passwordVault, setPasswordVault] = useState<Record<string, string>>(() =>
+    isMaster ? storageService.getPasswordVault() : {}
+  );
+  const [revealedPwdIds, setRevealedPwdIds] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     setUsers(storageService.getUsers());
     setTeams(storageService.getTeams());
-  }, [dataVersion]);
+    if (isMaster) {
+      setPasswordVault(storageService.getPasswordVault());
+    }
+  }, [dataVersion, isMaster]);
 
   // Search & Filters
   const [searchQuery, setSearchQuery] = useState('');
@@ -37,6 +46,9 @@ export const UserManagement: React.FC = () => {
   const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
   const [isResetPasswordModalOpen, setIsResetPasswordModalOpen] = useState(false);
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
+  const [isResetAllModalOpen, setIsResetAllModalOpen] = useState(false);
+  const [resetAllConfirmText, setResetAllConfirmText] = useState('');
+  const [resetAlsoOperational, setResetAlsoOperational] = useState(false);
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
 
   // Form Fields
@@ -58,7 +70,23 @@ export const UserManagement: React.FC = () => {
   const reloadUsers = () => {
     const list = storageService.getUsers();
     setUsers(list);
+    if (isMaster) {
+      setPasswordVault(storageService.getPasswordVault());
+    }
     refreshData();
+  };
+
+  const toggleRevealPwd = (userId: string) => {
+    setRevealedPwdIds(prev => ({ ...prev, [userId]: !prev[userId] }));
+  };
+
+  const handleCopyPassword = async (pwd: string, userName: string) => {
+    try {
+      await navigator.clipboard.writeText(pwd);
+      addToast(`Password ${userName} disalin ke clipboard.`, 'success');
+    } catch {
+      addToast('Gagal menyalin password.', 'warning');
+    }
   };
 
   const handleAvatarFile = (e: React.ChangeEvent<HTMLInputElement>, targetUserId?: string) => {
@@ -126,14 +154,20 @@ export const UserManagement: React.FC = () => {
     });
   }, [users, searchQuery, filterRole, filterTeam, filterStatus]);
 
-  const handleOpenAddModal = () => {
+  const handleOpenAddModal = (preset: 'ADMIN' | 'PETUGAS' = 'ADMIN') => {
     setFormId(null);
     setFormName('');
     setFormEmail('');
     setFormNpp('');
-    setFormJabatan('Administrator Operasional');
-    setFormTeamId('team-tl');
-    setFormRole('KOORDINATOR');
+    if (preset === 'PETUGAS') {
+      setFormJabatan('Petugas Layanan');
+      setFormTeamId('team-1');
+      setFormRole('PETUGAS');
+    } else {
+      setFormJabatan('Administrator Operasional');
+      setFormTeamId('team-tl');
+      setFormRole('KOORDINATOR');
+    }
     setFormStatus('Aktif');
     setFormAvatarUrl('');
     setFormPassword('');
@@ -195,13 +229,9 @@ export const UserManagement: React.FC = () => {
       return;
     }
 
-    if (!formId && !formPassword) {
-      setFormErrors('Password wajib diisi untuk pengguna baru.');
-      return;
-    }
-
-    if (!formId && !canLoginRole(formRole)) {
-      setFormErrors('Penambahan akun login hanya diperbolehkan untuk role Master, Koordinator, TL, atau QA.');
+    const isNewLoginUser = !formId && canLoginRole(formRole);
+    if (isNewLoginUser && !formPassword.trim()) {
+      setFormErrors('Password wajib diisi untuk akun login baru (Master, Koordinator, TL, QA).');
       return;
     }
 
@@ -234,6 +264,9 @@ export const UserManagement: React.FC = () => {
         };
 
         storageService.saveUser(updatedUser);
+        if (formPassword.trim() && canLoginRole(formRole)) {
+          storageService.setPasswordVaultEntry(updatedUser.id, formPassword.trim());
+        }
 
         storageService.addAuditLog({
           userId: currentUser?.id || 'admin',
@@ -248,9 +281,12 @@ export const UserManagement: React.FC = () => {
 
         addToast(`Data user ${updatedUser.name} berhasil diperbarui!`, 'success');
       } else {
-        // Create new user
+        // Create new user (Admin or Petugas)
         const salt = generateSalt();
-        const passHash = await hashPassword(formPassword.trim() || 'password123', salt);
+        const plainToHash = canLoginRole(formRole)
+          ? formPassword.trim()
+          : (formPassword.trim() || `petugas-${Date.now()}`);
+        const passHash = await hashPassword(plainToHash, salt);
 
         const newUser: User = {
           id: `usr-${Date.now()}`,
@@ -269,18 +305,21 @@ export const UserManagement: React.FC = () => {
         };
 
         storageService.saveUser(newUser);
+        if (canLoginRole(formRole) && formPassword.trim()) {
+          storageService.setPasswordVaultEntry(newUser.id, formPassword.trim());
+        }
 
         storageService.addAuditLog({
           userId: currentUser?.id || 'admin',
           userName: currentUser?.name || 'Administrator',
           userRole: currentUser?.role || 'KOORDINATOR',
-          action: 'Tambah User Baru',
+          action: formRole === 'PETUGAS' ? 'Tambah Petugas Baru' : 'Tambah User Admin Baru',
           module: 'Manajemen User',
           dataAfter: `Nama: ${newUser.name}, NPP: ${newUser.npp}, Role: ${newUser.role}`,
-          notes: `Menambahkan user baru ${newUser.name}`,
+          notes: `Menambahkan user baru ${newUser.name} (${newUser.role})`,
         });
 
-        addToast(`User baru ${newUser.name} berhasil ditambahkan!`, 'success');
+        addToast(`${formRole === 'PETUGAS' ? 'Petugas' : 'User admin'} ${newUser.name} berhasil ditambahkan!`, 'success');
       }
 
       setIsFormModalOpen(false);
@@ -330,6 +369,9 @@ export const UserManagement: React.FC = () => {
     };
 
     storageService.saveUser(updated);
+    if (canLoginRole(updated.role)) {
+      storageService.setPasswordVaultEntry(updated.id, newPassword.trim());
+    }
 
     storageService.addAuditLog({
       userId: currentUser?.id || 'admin',
@@ -343,6 +385,34 @@ export const UserManagement: React.FC = () => {
     addToast(`Password untuk ${selectedUser.name} berhasil direset!`, 'success');
     setIsResetPasswordModalOpen(false);
     reloadUsers();
+  };
+
+  // Reset Seluruh User (Khusus MASTER)
+  const handleResetAllUsers = () => {
+    if (!currentUser || !isMaster) return;
+    if (resetAllConfirmText.trim().toUpperCase() !== 'RESET') {
+      addToast('Ketik kata "RESET" untuk mengonfirmasi penghapusan seluruh user.', 'warning');
+      return;
+    }
+
+    const removedCount = storageService.resetAllUsers(currentUser.id, resetAlsoOperational);
+
+    storageService.addAuditLog({
+      userId: currentUser.id,
+      userName: currentUser.name,
+      userRole: currentUser.role,
+      action: 'Reset Seluruh Data User',
+      module: 'Manajemen User',
+      notes: `Master mereset seluruh data user (${removedCount} akun dihapus). Akun Master tetap dipertahankan.${
+        resetAlsoOperational ? ' Data jadwal, Senada, dan pengajuan ikut dibersihkan.' : ''
+      }`,
+    });
+
+    setIsResetAllModalOpen(false);
+    setResetAllConfirmText('');
+    setResetAlsoOperational(false);
+    reloadUsers();
+    addToast(`Berhasil mereset ${removedCount} user. Akun Master tetap aktif.`, 'success');
   };
 
   // Delete User
@@ -422,6 +492,9 @@ export const UserManagement: React.FC = () => {
             updatedAt: new Date().toISOString(),
           };
           currentUsers.push(newUser);
+          if (canLoginRole(u.role) && u.password) {
+            storageService.setPasswordVaultEntry(newUser.id, u.password);
+          }
           addedCount++;
         }
       }
@@ -476,20 +549,46 @@ export const UserManagement: React.FC = () => {
             Manajemen User &amp; Hak Akses
           </h2>
           <p className="text-xs text-slate-500">
-            Aplikasi bersifat publik tanpa login untuk petugas. Penambahan akun login dikhususkan untuk role Master, Koordinator, TL, dan QA.
+            Kelola akun admin (Master, Koordinator, TL, QA) serta data personil Petugas (akses publik tanpa login).
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={handleOpenAddModal}
+            onClick={() => handleOpenAddModal('ADMIN')}
             className="inline-flex items-center gap-1.5 px-3.5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-sm transition"
-            title="Tambah Akun Login (Master / Koordinator / TL / QA)"
+            title="Tambah Akun Login Admin (Master / Koordinator / TL / QA)"
           >
             <UserPlus className="w-4 h-4" />
             <span>Tambah User Admin</span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => handleOpenAddModal('PETUGAS')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-sm transition"
+            title="Tambah Data Personil Petugas (Tanpa Login)"
+          >
+            <Users className="w-4 h-4" />
+            <span>Tambah Petugas</span>
+          </button>
+
+          {isMaster && (
+            <button
+              type="button"
+              onClick={() => {
+                setResetAllConfirmText('');
+                setResetAlsoOperational(false);
+                setIsResetAllModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold shadow-sm transition"
+              title="Reset seluruh user (Khusus Master Owner)"
+            >
+              <RotateCcw className="w-4 h-4" />
+              <span>Reset Seluruh User</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -606,6 +705,7 @@ export const UserManagement: React.FC = () => {
                 <th className="py-3 px-4">Jabatan</th>
                 <th className="py-3 px-4">Team</th>
                 <th className="py-3 px-4">Role</th>
+                {isMaster && <th className="py-3 px-4">Password (Master)</th>}
                 <th className="py-3 px-4 text-center">Status</th>
                 <th className="py-3 px-4 text-center">Aksi</th>
               </tr>
@@ -613,7 +713,7 @@ export const UserManagement: React.FC = () => {
             <tbody className="divide-y divide-slate-100 text-slate-700">
               {filteredUsers.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-12 text-center text-slate-400">
+                  <td colSpan={isMaster ? 10 : 9} className="py-12 text-center text-slate-400">
                     Tidak ada data pengguna yang sesuai kriteria pencarian.
                   </td>
                 </tr>
@@ -659,6 +759,46 @@ export const UserManagement: React.FC = () => {
                         {user.role}
                       </span>
                     </td>
+                    {isMaster && (
+                      <td className="py-3 px-4">
+                        {!canLoginRole(user.role) ? (
+                          <span className="text-[10px] text-slate-400 italic">Tanpa login</span>
+                        ) : passwordVault[user.id] ? (
+                          <div className="inline-flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1">
+                            <span className="font-mono text-[11px] font-semibold text-slate-800">
+                              {revealedPwdIds[user.id] ? passwordVault[user.id] : '••••••••'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => toggleRevealPwd(user.id)}
+                              title={revealedPwdIds[user.id] ? 'Sembunyikan' : 'Lihat Password'}
+                              className="text-slate-400 hover:text-indigo-600 transition"
+                            >
+                              {revealedPwdIds[user.id] ? (
+                                <EyeOff className="w-3.5 h-3.5" />
+                              ) : (
+                                <Eye className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleCopyPassword(passwordVault[user.id], user.name)}
+                              title="Salin Password"
+                              className="text-slate-400 hover:text-emerald-600 transition"
+                            >
+                              <Copy className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ) : (
+                          <span
+                            className="text-[10px] text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md font-medium"
+                            title="Password lama tersimpan sebagai hash satu arah. Reset atau ubah password agar tersimpan untuk Master."
+                          >
+                            Reset utk lihat
+                          </span>
+                        )}
+                      </td>
+                    )}
                     <td className="py-3 px-4 text-center">
                       <span
                         className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
@@ -736,11 +876,17 @@ export const UserManagement: React.FC = () => {
         </div>
       </div>
 
-      {/* Modal: Tambah / Edit Administrator */}
+      {/* Modal: Tambah / Edit User (Admin & Petugas) */}
       <Modal
         isOpen={isFormModalOpen}
         onClose={() => setIsFormModalOpen(false)}
-        title={formId ? 'Edit Data Administrator' : 'Tambah Akun Administrator Baru'}
+        title={
+          formId
+            ? `Edit Data ${formRole === 'PETUGAS' ? 'Petugas' : 'Administrator'}`
+            : formRole === 'PETUGAS'
+            ? 'Tambah Personil Petugas Baru'
+            : 'Tambah Akun Administrator Baru'
+        }
         maxWidth="lg"
       >
         <form onSubmit={handleSaveUser} className="space-y-4 text-xs">
@@ -750,10 +896,22 @@ export const UserManagement: React.FC = () => {
             </div>
           )}
 
-          <div className="p-3 bg-indigo-50 border border-indigo-100 rounded-xl text-indigo-900 text-xs flex items-start gap-2.5">
-            <Shield className="w-4 h-4 text-indigo-600 mt-0.5 shrink-0" />
+          <div className={`p-3 rounded-xl text-xs flex items-start gap-2.5 border ${
+            formRole === 'PETUGAS'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : 'bg-indigo-50 border-indigo-100 text-indigo-900'
+          }`}>
+            <Shield className={`w-4 h-4 mt-0.5 shrink-0 ${formRole === 'PETUGAS' ? 'text-emerald-600' : 'text-indigo-600'}`} />
             <div className="leading-relaxed text-[11px]">
-              <strong>Khusus Akun Login (Master / Koordinator / TL / QA):</strong> Aplikasi SIMOP Terpadu dapat diakses langsung oleh seluruh personil operasional secara publik tanpa login. Form pendaftaran ini dikhususkan untuk akun yang memiliki akses login (Master, Koordinator, TL, dan QA).
+              {formRole === 'PETUGAS' ? (
+                <>
+                  <strong>Data Personil Petugas:</strong> Digunakan untuk penjadwalan dinas, Kategori Senada, dan pengajuan tukar jadwal. Petugas mengakses Portal Publik tanpa perlu login.
+                </>
+              ) : (
+                <>
+                  <strong>Akun Login Admin (Master / Koordinator / TL / QA):</strong> Memiliki akses login untuk mengelola operasional sesuai perannya.
+                </>
+              )}
             </div>
           </div>
 
@@ -840,31 +998,33 @@ export const UserManagement: React.FC = () => {
                 type="text"
                 value={formJabatan}
                 onChange={e => setFormJabatan(e.target.value)}
-                placeholder="Master / Koordinator / TL / QA"
+                placeholder={formRole === 'PETUGAS' ? 'Petugas Layanan' : 'Master / Koordinator / TL / QA'}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600"
               />
             </div>
 
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Role Akun Login *</label>
+              <label className="block font-semibold text-slate-700 mb-1">Role / Jenis Akun *</label>
               <select
                 value={formRole}
                 onChange={e => setFormRole(e.target.value as RoleType)}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 font-bold text-slate-800"
               >
-                <option value="MASTER">MASTER (Pemilik Sistem / Super Admin)</option>
-                <option value="KOORDINATOR">KOORDINATOR (Administrator Utama)</option>
-                <option value="TL">TL (Team Leader)</option>
-                <option value="TL 1">TL 1 (Team Leader 1)</option>
-                <option value="TL 2">TL 2 (Team Leader 2)</option>
-                <option value="TL 3">TL 3 (Team Leader 3)</option>
-                <option value="TL 4">TL 4 (Team Leader 4)</option>
-                <option value="TL 5">TL 5 (Team Leader 5)</option>
-                <option value="TL 6">TL 6 (Team Leader 6)</option>
-                <option value="QA">QA (Quality Assurance)</option>
-                {formId && !canLoginRole(formRole) && (
-                  <option value={formRole}>{formRole} (Tidak dapat login)</option>
-                )}
+                <optgroup label="Akun Login (Admin)">
+                  <option value="MASTER">MASTER (Pemilik Sistem / Super Admin)</option>
+                  <option value="KOORDINATOR">KOORDINATOR (Administrator Utama)</option>
+                  <option value="TL">TL (Team Leader)</option>
+                  <option value="TL 1">TL 1 (Team Leader 1)</option>
+                  <option value="TL 2">TL 2 (Team Leader 2)</option>
+                  <option value="TL 3">TL 3 (Team Leader 3)</option>
+                  <option value="TL 4">TL 4 (Team Leader 4)</option>
+                  <option value="TL 5">TL 5 (Team Leader 5)</option>
+                  <option value="TL 6">TL 6 (Team Leader 6)</option>
+                  <option value="QA">QA (Quality Assurance)</option>
+                </optgroup>
+                <optgroup label="Personil Operasional (Publik / Tanpa Login)">
+                  <option value="PETUGAS">PETUGAS (Portal Publik Tanpa Login)</option>
+                </optgroup>
               </select>
             </div>
 
@@ -895,18 +1055,20 @@ export const UserManagement: React.FC = () => {
               </select>
             </div>
 
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">
-                {formId ? 'Password Baru (Kosongkan jika tidak diubah)' : 'Password Awal *'}
-              </label>
-              <input
-                type="password"
-                value={formPassword}
-                onChange={e => setFormPassword(e.target.value)}
-                placeholder={formId ? 'Kosongkan jika tetap' : 'Minimal 6 karakter'}
-                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600"
-              />
-            </div>
+            {canLoginRole(formRole) && (
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  {formId ? 'Password Baru (Kosongkan jika tidak diubah)' : 'Password Awal *'}
+                </label>
+                <input
+                  type="text"
+                  value={formPassword}
+                  onChange={e => setFormPassword(e.target.value)}
+                  placeholder={formId ? 'Kosongkan jika tetap' : 'Minimal 6 karakter'}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 font-mono"
+                />
+              </div>
+            )}
           </div>
 
           <div className="pt-4 border-t border-slate-100 flex items-center justify-end gap-2">
@@ -1012,8 +1174,42 @@ export const UserManagement: React.FC = () => {
               </div>
               <div>
                 <span className="text-[10px] font-bold text-slate-400 uppercase block">Keamanan Kredensial</span>
-                <span className="font-medium text-emerald-700">Tersandi (SHA-256 + Salt)</span>
+                <span className="font-medium text-emerald-700">
+                  {canLoginRole(selectedUser.role) ? 'Tersandi (SHA-256 + Salt)' : 'Mode Publik (Tanpa Login)'}
+                </span>
               </div>
+              {isMaster && canLoginRole(selectedUser.role) && (
+                <div className="col-span-2 p-2.5 bg-indigo-50/70 border border-indigo-100 rounded-xl flex items-center justify-between gap-2">
+                  <div>
+                    <span className="text-[10px] font-bold text-indigo-500 uppercase block">Password Akun (Khusus Master)</span>
+                    <span className="font-mono font-bold text-slate-800 text-xs">
+                      {passwordVault[selectedUser.id]
+                        ? (revealedPwdIds[selectedUser.id] ? passwordVault[selectedUser.id] : '••••••••')
+                        : 'Hash lama — reset password agar tersimpan'}
+                    </span>
+                  </div>
+                  {passwordVault[selectedUser.id] && (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => toggleRevealPwd(selectedUser.id)}
+                        className="px-2 py-1 rounded-lg bg-white border border-slate-200 text-slate-600 hover:text-indigo-700 text-[10px] font-bold inline-flex items-center gap-1"
+                      >
+                        {revealedPwdIds[selectedUser.id] ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                        <span>{revealedPwdIds[selectedUser.id] ? 'Tutup' : 'Lihat'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyPassword(passwordVault[selectedUser.id], selectedUser.name)}
+                        className="px-2 py-1 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 text-[10px] font-bold inline-flex items-center gap-1"
+                      >
+                        <Copy className="w-3 h-3" />
+                        <span>Salin</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
               <div>
                 <span className="text-[10px] font-bold text-slate-400 uppercase block">Dibuat Pada</span>
                 <span className="text-slate-600">{new Date(selectedUser.createdAt).toLocaleString('id-ID')}</span>
@@ -1107,6 +1303,69 @@ export const UserManagement: React.FC = () => {
               className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold shadow-sm"
             >
               Ya, Hapus
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Modal: Reset Seluruh User (Khusus MASTER) */}
+      <Modal
+        isOpen={isResetAllModalOpen}
+        onClose={() => setIsResetAllModalOpen(false)}
+        title="Konfirmasi Reset Seluruh User (Khusus Master)"
+        maxWidth="md"
+      >
+        <div className="space-y-4 text-xs">
+          <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 flex items-start gap-2.5">
+            <ShieldAlert className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <div className="font-bold">Tindakan Permanen &amp; Berisiko Tinggi</div>
+              <p className="text-[11px] leading-relaxed">
+                Seluruh akun admin lain (Koordinator, TL, QA) dan data personil Petugas akan dihapus. Akun <strong>Master ({currentUser?.npp})</strong> akan tetap dipertahankan agar Anda tidak terkunci dari sistem.
+              </p>
+            </div>
+          </div>
+
+          <label className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={resetAlsoOperational}
+              onChange={e => setResetAlsoOperational(e.target.checked)}
+              className="mt-0.5 rounded border-slate-300 text-rose-600 focus:ring-rose-500"
+            />
+            <span className="text-[11px] text-slate-700 leading-relaxed">
+              Sekaligus bersihkan seluruh data <strong>jadwal dinas, plotting Kategori Senada, riwayat jadwal, dan pengajuan</strong> yang terkait dengan user lama.
+            </span>
+          </label>
+
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">
+              Ketik <span className="font-mono font-bold text-rose-600">RESET</span> untuk mengonfirmasi:
+            </label>
+            <input
+              type="text"
+              value={resetAllConfirmText}
+              onChange={e => setResetAllConfirmText(e.target.value)}
+              placeholder="Ketik RESET"
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono font-bold uppercase focus:outline-none focus:ring-2 focus:ring-rose-500/20"
+            />
+          </div>
+
+          <div className="pt-2 border-t border-slate-100 flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setIsResetAllModalOpen(false)}
+              className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-medium"
+            >
+              Batal
+            </button>
+            <button
+              type="button"
+              onClick={handleResetAllUsers}
+              disabled={resetAllConfirmText.trim().toUpperCase() !== 'RESET'}
+              className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold shadow-sm disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              Reset Seluruh User
             </button>
           </div>
         </div>

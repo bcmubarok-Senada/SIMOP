@@ -1,9 +1,9 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { storageService } from '../../services/storage';
-import { ScheduleEntry, SenadaAssignment, SenadaCategory, User } from '../../types';
+import { ScheduleEntry, SenadaAssignment, SenadaCategory, SenadaCategoryMeta, User } from '../../types';
 import {
-  SENADA_CATEGORIES, isAdminRole, MONTH_NAMES_ID, DAY_NAMES_ID
+  isAdminRole, MONTH_NAMES_ID, DAY_NAMES_ID
 } from '../../utils/constants';
 import {
   exportSenadaToExcel, exportSenadaMatrixToExcel, parseSenadaExcel, downloadSenadaTemplate
@@ -12,7 +12,7 @@ import {
   Layers, Calendar, ChevronLeft, ChevronRight, Download,
   Filter, Search, UserCheck, RefreshCw, CheckCircle2,
   PieChart, BarChart3, Users, Upload, FileSpreadsheet,
-  Grid, List, Sparkles, Check, AlertCircle, X, ShieldAlert
+  Grid, List, Sparkles, Check, AlertCircle, X, ShieldAlert, Plus, Edit2, Trash2
 } from 'lucide-react';
 import { Modal } from '../ui/Modal';
 import { AdminLoginModal } from '../auth/AdminLoginModal';
@@ -58,6 +58,33 @@ export const SenadaManagement: React.FC = () => {
   const [bulkTeamId, setBulkTeamId] = useState('ALL');
   const [bulkTargetCategory, setBulkTargetCategory] = useState<SenadaCategory>('PM');
 
+  // Dynamic Senada Categories state & modal
+  const [senadaCategories, setSenadaCategories] = useState<SenadaCategoryMeta[]>(() =>
+    storageService.getSenadaCategories()
+  );
+  const [categoryModalState, setCategoryModalState] = useState<{
+    isOpen: boolean;
+    mode: 'add' | 'edit';
+    editingCode?: string;
+  }>({ isOpen: false, mode: 'add' });
+  const [catCodeInput, setCatCodeInput] = useState('');
+  const [catNameInput, setCatNameInput] = useState('');
+  const [catDescInput, setCatDescInput] = useState('');
+  const [catHexBg, setCatHexBg] = useState('#e0e7ff');
+  const [catHexText, setCatHexText] = useState('#3730a3');
+  const [catFormError, setCatFormError] = useState('');
+
+  const CAT_COLOR_PRESETS = [
+    { bg: '#d1fae5', text: '#065f46', label: 'Hijau' },
+    { bg: '#dbeafe', text: '#1e40af', label: 'Biru' },
+    { bg: '#fef3c7', text: '#92400e', label: 'Kuning' },
+    { bg: '#e0e7ff', text: '#3730a3', label: 'Indigo' },
+    { bg: '#fce7f3', text: '#9d174d', label: 'Pink' },
+    { bg: '#ede9fe', text: '#5b21b6', label: 'Ungu' },
+    { bg: '#cffafe', text: '#155e75', label: 'Cyan' },
+    { bg: '#fee2e2', text: '#991b1b', label: 'Merah' },
+  ];
+
   // Storage Data (synced live via dataVersion)
   const allUsers = useMemo(
     () => storageService.getUsers().filter(u => u.role === 'PETUGAS' && u.status === 'Aktif'),
@@ -74,7 +101,14 @@ export const SenadaManagement: React.FC = () => {
 
   useEffect(() => {
     setAssignments(storageService.getSenadaAssignments());
+    setSenadaCategories(storageService.getSenadaCategories());
   }, [dataVersion]);
+
+  const categoryMetaMap = useMemo(() => {
+    const map = new Map<string, SenadaCategoryMeta>();
+    senadaCategories.forEach(c => map.set(c.code, c));
+    return map;
+  }, [senadaCategories]);
 
   // O(1) lookup maps for fast matrix rendering, tallies, and stats
   const scheduleMap = useMemo(() => {
@@ -91,7 +125,100 @@ export const SenadaManagement: React.FC = () => {
 
   const reloadData = () => {
     setAssignments(storageService.getSenadaAssignments());
+    setSenadaCategories(storageService.getSenadaCategories());
     refreshData();
+  };
+
+  const openAddCategoryModal = () => {
+    setCategoryModalState({ isOpen: true, mode: 'add' });
+    setCatCodeInput('');
+    setCatNameInput('');
+    setCatDescInput('');
+    setCatHexBg('#e0e7ff');
+    setCatHexText('#3730a3');
+    setCatFormError('');
+  };
+
+  const openEditCategoryModal = (cat: SenadaCategoryMeta) => {
+    setCategoryModalState({ isOpen: true, mode: 'edit', editingCode: cat.code });
+    setCatCodeInput(cat.code);
+    setCatNameInput(cat.name);
+    setCatDescInput(cat.description || '');
+    setCatHexBg(cat.hexBg || '#e0e7ff');
+    setCatHexText(cat.hexText || '#3730a3');
+    setCatFormError('');
+  };
+
+  const handleSaveCategoryForm = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser) return;
+    setCatFormError('');
+
+    if (categoryModalState.mode === 'add') {
+      const res = storageService.addSenadaCategory({
+        code: catCodeInput,
+        name: catNameInput,
+        description: catDescInput,
+        hexBg: catHexBg,
+        hexText: catHexText,
+      });
+      if (!res.success) {
+        setCatFormError(res.message || 'Gagal menambahkan kategori.');
+        return;
+      }
+      storageService.addAuditLog({
+        userId: currentUser.id,
+        userName: currentUser.name,
+        userRole: currentUser.role,
+        action: 'Tambah Kategori Senada',
+        module: 'Kategori Senada',
+        notes: `Menambahkan kategori baru ${catCodeInput.toUpperCase()} (${catNameInput}).`,
+      });
+      addToast(`Kategori ${catCodeInput.toUpperCase()} berhasil ditambahkan!`, 'success');
+    } else if (categoryModalState.editingCode) {
+      const res = storageService.updateSenadaCategory(categoryModalState.editingCode, {
+        name: catNameInput,
+        description: catDescInput,
+        hexBg: catHexBg,
+        hexText: catHexText,
+      });
+      if (!res.success) {
+        setCatFormError(res.message || 'Gagal memperbarui kategori.');
+        return;
+      }
+      storageService.addAuditLog({
+        userId: currentUser.id,
+        userName: currentUser.name,
+        userRole: currentUser.role,
+        action: 'Edit Kategori Senada',
+        module: 'Kategori Senada',
+        notes: `Memperbarui kategori ${categoryModalState.editingCode} (${catNameInput}).`,
+      });
+      addToast(`Kategori ${categoryModalState.editingCode} berhasil diperbarui!`, 'success');
+    }
+
+    setCategoryModalState({ isOpen: false, mode: 'add' });
+    reloadData();
+  };
+
+  const handleDeleteCategory = (code: string) => {
+    if (!currentUser) return;
+    const res = storageService.deleteSenadaCategory(code);
+    if (!res.success) {
+      addToast(res.message || 'Gagal menghapus kategori.', 'warning');
+      return;
+    }
+    storageService.addAuditLog({
+      userId: currentUser.id,
+      userName: currentUser.name,
+      userRole: currentUser.role,
+      action: 'Hapus Kategori Senada',
+      module: 'Kategori Senada',
+      notes: `Menghapus kategori kustom ${code}.`,
+    });
+    setCategoryModalState({ isOpen: false, mode: 'add' });
+    reloadData();
+    addToast(`Kategori ${code} berhasil dihapus.`, 'info');
   };
 
   // Month navigation
@@ -131,11 +258,10 @@ export const SenadaManagement: React.FC = () => {
     });
   }, [allUsers, selectedTeamFilter, searchEmployee]);
 
-  // Monthly stats for Kategori Senada (O(1) Map lookups)
+  // Monthly stats for Kategori Senada (dynamic categories, O(1) Map lookups)
   const monthlyStats = useMemo(() => {
-    let pmTotal = 0;
-    let ipTotal = 0;
-    let imTotal = 0;
+    const countsByCat: Record<string, number> = {};
+    senadaCategories.forEach(c => { countsByCat[c.code] = 0; });
     let totalAssigned = 0;
     let totalWorkingSlots = 0;
 
@@ -151,9 +277,7 @@ export const SenadaManagement: React.FC = () => {
           const senada = senadaMap.get(key);
           if (senada) {
             totalAssigned++;
-            if (senada.category === 'PM') pmTotal++;
-            else if (senada.category === 'IP') ipTotal++;
-            else if (senada.category === 'IM') imTotal++;
+            countsByCat[senada.category] = (countsByCat[senada.category] || 0) + 1;
           }
         }
       });
@@ -162,25 +286,23 @@ export const SenadaManagement: React.FC = () => {
     const coveragePct = totalWorkingSlots > 0 ? Math.round((totalAssigned / totalWorkingSlots) * 100) : 0;
 
     return {
-      pmTotal,
-      ipTotal,
-      imTotal,
+      countsByCat,
       totalAssigned,
       totalWorkingSlots,
       unassignedSlots: totalWorkingSlots - totalAssigned,
       coveragePct,
     };
-  }, [daysArray, allUsers, scheduleMap, senadaMap, year, month]);
+  }, [daysArray, allUsers, scheduleMap, senadaMap, senadaCategories, year, month]);
 
-  // Daily tallies for each day in the month (O(1) Map lookups)
+  // Daily tallies for each day in the month (dynamic categories, O(1) Map lookups)
   const dailyTallies = useMemo(() => {
-    const map: Record<number, { pm: number; ip: number; im: number; unassigned: number; totalWorking: number }> = {};
+    const map: Record<number, { counts: Record<string, number>; unassigned: number; totalWorking: number }> = {};
     daysArray.forEach(day => {
       const dateStr = getDateStr(day);
-      let pm = 0;
-      let ip = 0;
-      let im = 0;
+      const counts: Record<string, number> = {};
+      senadaCategories.forEach(c => { counts[c.code] = 0; });
       let totalWorking = 0;
+      let assigned = 0;
 
       allUsers.forEach(u => {
         const key = `${u.id}__${dateStr}`;
@@ -190,22 +312,21 @@ export const SenadaManagement: React.FC = () => {
         if (!isOff) {
           totalWorking++;
           const senada = senadaMap.get(key);
-          if (senada?.category === 'PM') pm++;
-          else if (senada?.category === 'IP') ip++;
-          else if (senada?.category === 'IM') im++;
+          if (senada?.category) {
+            counts[senada.category] = (counts[senada.category] || 0) + 1;
+            assigned++;
+          }
         }
       });
 
       map[day] = {
-        pm,
-        ip,
-        im,
-        unassigned: totalWorking - (pm + ip + im),
+        counts,
+        unassigned: totalWorking - assigned,
         totalWorking,
       };
     });
     return map;
-  }, [daysArray, allUsers, scheduleMap, senadaMap, year, month]);
+  }, [daysArray, allUsers, scheduleMap, senadaMap, senadaCategories, year, month]);
 
   // Click handler on matrix cell
   const handleCellClick = (user: User, day: number) => {
@@ -335,7 +456,8 @@ export const SenadaManagement: React.FC = () => {
     const indexMap = new Map<string, number>();
     currentList.forEach((a, idx) => indexMap.set(`${a.userId}__${a.date}`, idx));
 
-    const categoriesPattern: SenadaCategory[] = ['PM', 'IP', 'IM', 'PM', 'IP', 'PM', 'IM', 'PM'];
+    const categoriesPattern: SenadaCategory[] =
+      senadaCategories.length > 0 ? senadaCategories.map(c => c.code) : ['PM', 'IP', 'IM'];
 
     workingOfficers.forEach((user, idx) => {
       const key = `${user.id}__${targetDate}`;
@@ -569,6 +691,16 @@ export const SenadaManagement: React.FC = () => {
             <>
               <button
                 type="button"
+                onClick={openAddCategoryModal}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-xs transition"
+                title="Tambah kategori layanan Senada baru"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Tambah Kategori</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => {
                   setBulkDate(getDateStr(new Date().getDate()));
                   setIsBulkModalOpen(true);
@@ -614,33 +746,29 @@ export const SenadaManagement: React.FC = () => {
       </div>
 
       {/* Metric Cards of Monthly Distribution */}
-      <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
-        <div className="p-4 rounded-2xl bg-white border border-emerald-100 shadow-xs">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-emerald-800">PM (Permintaan &amp; Info)</span>
-            <span className="w-3 h-3 rounded-full bg-emerald-500" />
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        {senadaCategories.map(cat => (
+          <div
+            key={cat.code}
+            className="p-4 rounded-2xl bg-white border border-slate-100 shadow-xs"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-800 truncate">
+                {cat.code} ({cat.name})
+              </span>
+              <span
+                className="w-3 h-3 rounded-full shrink-0 border"
+                style={{ backgroundColor: cat.hexBg, borderColor: cat.hexText }}
+              />
+            </div>
+            <div className="text-2xl font-black mt-2" style={{ color: cat.hexText }}>
+              {monthlyStats.countsByCat[cat.code] || 0} Slot
+            </div>
+            <div className="text-[11px] text-slate-500 mt-0.5">
+              Bulan {MONTH_NAMES_ID[month]} {year}
+            </div>
           </div>
-          <div className="text-2xl font-black text-emerald-700 mt-2">{monthlyStats.pmTotal} Slot</div>
-          <div className="text-[11px] text-slate-500 mt-0.5">Bulan {MONTH_NAMES_ID[month]} {year}</div>
-        </div>
-
-        <div className="p-4 rounded-2xl bg-white border border-blue-100 shadow-xs">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-blue-800">IP (Info &amp; Pengaduan)</span>
-            <span className="w-3 h-3 rounded-full bg-blue-500" />
-          </div>
-          <div className="text-2xl font-black text-blue-700 mt-2">{monthlyStats.ipTotal} Slot</div>
-          <div className="text-[11px] text-slate-500 mt-0.5">Bulan {MONTH_NAMES_ID[month]} {year}</div>
-        </div>
-
-        <div className="p-4 rounded-2xl bg-white border border-amber-100 shadow-xs">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-amber-800">IM (Info Permintaan)</span>
-            <span className="w-3 h-3 rounded-full bg-amber-500" />
-          </div>
-          <div className="text-2xl font-black text-amber-700 mt-2">{monthlyStats.imTotal} Slot</div>
-          <div className="text-[11px] text-slate-500 mt-0.5">Bulan {MONTH_NAMES_ID[month]} {year}</div>
-        </div>
+        ))}
 
         <div className="p-4 rounded-2xl bg-white border border-slate-100 shadow-xs">
           <div className="flex items-center justify-between">
@@ -790,21 +918,41 @@ export const SenadaManagement: React.FC = () => {
           <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mr-1">
             Keterangan Kategori:
           </span>
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold">
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-600" />
-            <span>PM</span>
-            <span className="font-normal text-[11px] text-emerald-700">= Permintaan &amp; Informasi</span>
-          </div>
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-50 border border-blue-200 text-blue-800 font-bold">
-            <span className="w-2.5 h-2.5 rounded-full bg-blue-600" />
-            <span>IP</span>
-            <span className="font-normal text-[11px] text-blue-700">= Informasi &amp; Pengaduan</span>
-          </div>
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 font-bold">
-            <span className="w-2.5 h-2.5 rounded-full bg-amber-600" />
-            <span>IM</span>
-            <span className="font-normal text-[11px] text-amber-700">= Informasi Permintaan</span>
-          </div>
+          {senadaCategories.map(cat =>
+            isAdmin ? (
+              <button
+                key={cat.code}
+                type="button"
+                onClick={() => openEditCategoryModal(cat)}
+                title={`Klik untuk mengedit kategori ${cat.code}`}
+                className="group inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-bold transition hover:scale-[1.03] cursor-pointer"
+                style={{
+                  backgroundColor: cat.hexBg,
+                  color: cat.hexText,
+                  borderColor: `${cat.hexText}33`,
+                }}
+              >
+                <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: cat.hexText }} />
+                <span>{cat.code}</span>
+                <span className="font-normal text-[11px] opacity-90">= {cat.name}</span>
+                <Edit2 className="w-3 h-3 opacity-0 group-hover:opacity-80 transition-opacity" />
+              </button>
+            ) : (
+              <div
+                key={cat.code}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-bold"
+                style={{
+                  backgroundColor: cat.hexBg,
+                  color: cat.hexText,
+                  borderColor: `${cat.hexText}33`,
+                }}
+              >
+                <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: cat.hexText }} />
+                <span>{cat.code}</span>
+                <span className="font-normal text-[11px] opacity-90">= {cat.name}</span>
+              </div>
+            )
+          )}
           <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 text-slate-600 font-bold">
             <span className="w-2.5 h-2.5 rounded-full bg-slate-400" />
             <span>X / Cuti</span>
@@ -816,8 +964,20 @@ export const SenadaManagement: React.FC = () => {
           </div>
         </div>
 
-        <div className="text-[10px] text-slate-400">
-          {isAdmin ? 'Klik sel bertugas untuk mengubah kategori' : 'Hanya Admin yang dapat mengubah plotting'}
+        <div className="flex items-center gap-2">
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={openAddCategoryModal}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 text-[10px] font-bold transition"
+            >
+              <Plus className="w-3 h-3" />
+              <span>Tambah Kategori</span>
+            </button>
+          )}
+          <span className="text-[10px] text-slate-400">
+            {isAdmin ? 'Klik kategori untuk edit, klik sel untuk ubah plotting' : 'Tampilan baca saja (Read-Only)'}
+          </span>
         </div>
       </div>
 
@@ -907,21 +1067,25 @@ export const SenadaManagement: React.FC = () => {
                                 {shiftCode}
                               </div>
                             ) : category ? (
-                              <div
-                                title={`Kategori: ${category} | Sift: ${shiftCode} - Klik untuk mengubah`}
-                                className={`w-full py-1 rounded text-center border font-bold shadow-2xs ${
-                                  category === 'PM'
-                                    ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                                    : category === 'IP'
-                                    ? 'bg-blue-100 text-blue-800 border-blue-300'
-                                    : 'bg-amber-100 text-amber-800 border-amber-300'
-                                }`}
-                              >
-                                <div className="text-[11px] leading-tight font-black">{category}</div>
-                                <div className="text-[8px] opacity-75 leading-none font-mono font-medium">
-                                  {shiftCode}
-                                </div>
-                              </div>
+                              (() => {
+                                const cMeta = categoryMetaMap.get(category);
+                                return (
+                                  <div
+                                    title={`Kategori: ${category} | Sift: ${shiftCode} - Klik untuk mengubah`}
+                                    className="w-full py-1 rounded text-center border font-bold shadow-2xs"
+                                    style={{
+                                      backgroundColor: cMeta?.hexBg || '#e0e7ff',
+                                      color: cMeta?.hexText || '#3730a3',
+                                      borderColor: cMeta ? `${cMeta.hexText}33` : '#a5b4fc',
+                                    }}
+                                  >
+                                    <div className="text-[11px] leading-tight font-black">{category}</div>
+                                    <div className="text-[8px] opacity-75 leading-none font-mono font-medium">
+                                      {shiftCode}
+                                    </div>
+                                  </div>
+                                );
+                              })()
                             ) : (
                               <div
                                 title={`Dinas Aktif (${shiftCode}) - Belum Diplot Kategori Senada! Klik untuk memplot.`}
@@ -953,24 +1117,16 @@ export const SenadaManagement: React.FC = () => {
                     return (
                       <td key={day} className="p-1 text-center border-r border-slate-200 bg-slate-100/95">
                         <div className="space-y-0.5">
-                          <div
-                            className="text-[9px] font-bold text-emerald-800 leading-tight"
-                            title={`PM: ${tally.pm} Petugas`}
-                          >
-                            PM:{tally.pm}
-                          </div>
-                          <div
-                            className="text-[9px] font-bold text-blue-800 leading-tight"
-                            title={`IP: ${tally.ip} Petugas`}
-                          >
-                            IP:{tally.ip}
-                          </div>
-                          <div
-                            className="text-[9px] font-bold text-amber-800 leading-tight"
-                            title={`IM: ${tally.im} Petugas`}
-                          >
-                            IM:{tally.im}
-                          </div>
+                          {senadaCategories.map(cat => (
+                            <div
+                              key={cat.code}
+                              className="text-[9px] font-bold leading-tight"
+                              style={{ color: cat.hexText }}
+                              title={`${cat.code}: ${tally.counts[cat.code] || 0} Petugas`}
+                            >
+                              {cat.code}:{tally.counts[cat.code] || 0}
+                            </div>
+                          ))}
                           <div className="text-[8px] text-slate-400 font-mono border-t border-slate-200 pt-0.5">
                             {tally.totalWorking} org
                           </div>
@@ -1051,18 +1207,21 @@ export const SenadaManagement: React.FC = () => {
                         {item.isOffOrLeave ? (
                           <span className="text-[10px] text-slate-400 italic">Libur / Cuti ({item.shiftCode})</span>
                         ) : item.senadaCategory ? (
-                          <span
-                            className={`inline-block px-3 py-1 rounded-lg text-xs font-black ${
-                              item.senadaCategory === 'PM'
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : item.senadaCategory === 'IP'
-                                ? 'bg-blue-100 text-blue-800'
-                                : 'bg-amber-100 text-amber-800'
-                            }`}
-                          >
-                            {item.senadaCategory} &bull;{' '}
-                            {SENADA_CATEGORIES.find(c => c.code === item.senadaCategory)?.name || item.senadaCategory}
-                          </span>
+                          (() => {
+                            const cMeta = categoryMetaMap.get(item.senadaCategory);
+                            return (
+                              <span
+                                className="inline-block px-3 py-1 rounded-lg text-xs font-black border"
+                                style={{
+                                  backgroundColor: cMeta?.hexBg || '#e0e7ff',
+                                  color: cMeta?.hexText || '#3730a3',
+                                  borderColor: cMeta ? `${cMeta.hexText}33` : '#a5b4fc',
+                                }}
+                              >
+                                {item.senadaCategory} &bull; {cMeta?.name || item.senadaCategory}
+                              </span>
+                            );
+                          })()
                         ) : (
                           <span className="px-2.5 py-0.5 rounded bg-rose-50 text-rose-600 border border-rose-200 text-[10px] font-bold">
                             Belum Diplot
@@ -1071,27 +1230,27 @@ export const SenadaManagement: React.FC = () => {
                       </td>
                       <td className="py-3 px-4 text-center">
                         {isAdmin && !item.isOffOrLeave ? (
-                          <div className="flex items-center justify-center gap-1.5">
-                            {(['PM', 'IP', 'IM'] as SenadaCategory[]).map(cat => (
+                          <div className="flex flex-wrap items-center justify-center gap-1.5">
+                            {senadaCategories.map(cat => (
                               <button
-                                key={cat}
+                                key={cat.code}
                                 type="button"
                                 onClick={() => {
                                   applyCategoryDirectly(
                                     item.user,
                                     selectedDailyDate,
                                     item.shiftCode,
-                                    cat,
+                                    cat.code,
                                     parseInt(selectedDailyDate.split('-')[2], 10)
                                   );
                                 }}
                                 className={`px-2 py-1 rounded text-xs font-bold transition border ${
-                                  item.senadaCategory === cat
+                                  item.senadaCategory === cat.code
                                     ? 'bg-teal-600 text-white border-teal-700 shadow-2xs'
                                     : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
                                 }`}
                               >
-                                {cat}
+                                {cat.code}
                               </button>
                             ))}
                           </div>
@@ -1132,54 +1291,38 @@ export const SenadaManagement: React.FC = () => {
               Pilih kanal layanan Senada untuk petugas ini pada tanggal <strong>{cellEditModal.date}</strong>. Kategori ini akan melekat langsung pada jadwal masuk petugas.
             </p>
 
-            <div className="space-y-2">
-              <button
-                type="button"
-                onClick={() => handleSaveCellCategory('PM')}
-                className={`w-full p-3 rounded-xl border text-left flex items-center justify-between transition ${
-                  cellEditModal.currentCategory === 'PM'
-                    ? 'border-emerald-500 bg-emerald-50 text-emerald-900 ring-2 ring-emerald-500/20'
-                    : 'border-slate-200 hover:border-emerald-300 hover:bg-emerald-50/50'
-                }`}
-              >
-                <div>
-                  <div className="font-bold text-emerald-800">PM - Permintaan dan Informasi</div>
-                  <div className="text-[11px] text-slate-500">Menangani seluruh permintaan administrasi &amp; informasi umum pelanggan</div>
-                </div>
-                {cellEditModal.currentCategory === 'PM' && <Check className="w-5 h-5 text-emerald-600 shrink-0" />}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleSaveCellCategory('IP')}
-                className={`w-full p-3 rounded-xl border text-left flex items-center justify-between transition ${
-                  cellEditModal.currentCategory === 'IP'
-                    ? 'border-blue-500 bg-blue-50 text-blue-900 ring-2 ring-blue-500/20'
-                    : 'border-slate-200 hover:border-blue-300 hover:bg-blue-50/50'
-                }`}
-              >
-                <div>
-                  <div className="font-bold text-blue-800">IP - Informasi dan Pengaduan</div>
-                  <div className="text-[11px] text-slate-500">Menangani penanganan keluhan dan pengaduan kendala operasional</div>
-                </div>
-                {cellEditModal.currentCategory === 'IP' && <Check className="w-5 h-5 text-blue-600 shrink-0" />}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleSaveCellCategory('IM')}
-                className={`w-full p-3 rounded-xl border text-left flex items-center justify-between transition ${
-                  cellEditModal.currentCategory === 'IM'
-                    ? 'border-amber-500 bg-amber-50 text-amber-900 ring-2 ring-amber-500/20'
-                    : 'border-slate-200 hover:border-amber-300 hover:bg-amber-50/50'
-                }`}
-              >
-                <div>
-                  <div className="font-bold text-amber-800">IM - Informasi Permintaan</div>
-                  <div className="text-[11px] text-slate-500">Merespon klarifikasi dan rincian tindak lanjut permintaan</div>
-                </div>
-                {cellEditModal.currentCategory === 'IM' && <Check className="w-5 h-5 text-amber-600 shrink-0" />}
-              </button>
+            <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+              {senadaCategories.map(cat => {
+                const isSelected = cellEditModal.currentCategory === cat.code;
+                return (
+                  <button
+                    key={cat.code}
+                    type="button"
+                    onClick={() => handleSaveCellCategory(cat.code)}
+                    className={`w-full p-3 rounded-xl border text-left flex items-center justify-between transition ${
+                      isSelected ? 'ring-2 ring-indigo-500/30 shadow-xs' : 'hover:opacity-90'
+                    }`}
+                    style={{
+                      backgroundColor: isSelected ? cat.hexBg : '#ffffff',
+                      borderColor: isSelected ? cat.hexText : '#e2e8f0',
+                    }}
+                  >
+                    <div>
+                      <div className="font-bold flex items-center gap-1.5" style={{ color: cat.hexText }}>
+                        <span
+                          className="w-2.5 h-2.5 rounded-full"
+                          style={{ backgroundColor: cat.hexText }}
+                        />
+                        <span>{cat.code} - {cat.name}</span>
+                      </div>
+                      {cat.description && (
+                        <div className="text-[11px] text-slate-500 mt-0.5">{cat.description}</div>
+                      )}
+                    </div>
+                    {isSelected && <Check className="w-5 h-5 shrink-0" style={{ color: cat.hexText }} />}
+                  </button>
+                );
+              })}
             </div>
 
             <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
@@ -1251,9 +1394,11 @@ export const SenadaManagement: React.FC = () => {
               onChange={e => setBulkTargetCategory(e.target.value as SenadaCategory)}
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold"
             >
-              <option value="PM">PM - Permintaan dan Informasi</option>
-              <option value="IP">IP - Informasi dan Pengaduan</option>
-              <option value="IM">IM - Informasi Permintaan</option>
+              {senadaCategories.map(cat => (
+                <option key={cat.code} value={cat.code}>
+                  {cat.code} - {cat.name}
+                </option>
+              ))}
             </select>
           </div>
 
@@ -1274,6 +1419,142 @@ export const SenadaManagement: React.FC = () => {
             </button>
           </div>
         </div>
+      </Modal>
+
+      {/* Modal: Tambah / Edit Kategori Senada */}
+      <Modal
+        isOpen={categoryModalState.isOpen}
+        onClose={() => setCategoryModalState({ isOpen: false, mode: 'add' })}
+        title={categoryModalState.mode === 'add' ? 'Tambah Kategori Senada Baru' : `Edit Kategori ${categoryModalState.editingCode}`}
+        maxWidth="md"
+      >
+        <form onSubmit={handleSaveCategoryForm} className="space-y-4 text-xs">
+          {catFormError && (
+            <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl font-medium">
+              {catFormError}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Kode *</label>
+              <input
+                type="text"
+                maxLength={8}
+                disabled={categoryModalState.mode === 'edit'}
+                value={catCodeInput}
+                onChange={e => setCatCodeInput(e.target.value.toUpperCase())}
+                placeholder="Mis: SK"
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono font-bold uppercase disabled:opacity-60"
+                required
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block font-semibold text-slate-700 mb-1">Nama Kategori *</label>
+              <input
+                type="text"
+                value={catNameInput}
+                onChange={e => setCatNameInput(e.target.value)}
+                placeholder="Mis: Survei Kepuasan"
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold"
+                required
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">Deskripsi</label>
+            <input
+              type="text"
+              value={catDescInput}
+              onChange={e => setCatDescInput(e.target.value)}
+              placeholder="Tugas singkat untuk kategori ini..."
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+            />
+          </div>
+
+          <div className="space-y-2">
+            <label className="block font-semibold text-slate-700">Warna Tampilan</label>
+            <div className="flex flex-wrap gap-2">
+              {CAT_COLOR_PRESETS.map(p => (
+                <button
+                  key={p.bg}
+                  type="button"
+                  onClick={() => {
+                    setCatHexBg(p.bg);
+                    setCatHexText(p.text);
+                  }}
+                  className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition ${
+                    catHexBg === p.bg ? 'ring-2 ring-indigo-500 scale-105' : ''
+                  }`}
+                  style={{ backgroundColor: p.bg, color: p.text, borderColor: `${p.text}44` }}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+            <div className="grid grid-cols-2 gap-3 pt-1">
+              <label className="flex items-center justify-between px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl">
+                <span className="text-[11px] font-semibold text-slate-600">Warna Latar</span>
+                <input
+                  type="color"
+                  value={catHexBg}
+                  onChange={e => setCatHexBg(e.target.value)}
+                  className="w-7 h-6 rounded cursor-pointer border-0 bg-transparent"
+                />
+              </label>
+              <label className="flex items-center justify-between px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl">
+                <span className="text-[11px] font-semibold text-slate-600">Warna Teks</span>
+                <input
+                  type="color"
+                  value={catHexText}
+                  onChange={e => setCatHexText(e.target.value)}
+                  className="w-7 h-6 rounded cursor-pointer border-0 bg-transparent"
+                />
+              </label>
+            </div>
+            <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between">
+              <span className="text-[11px] text-slate-500">Pratinjau Badge:</span>
+              <span
+                className="px-3 py-1 rounded-lg border font-black text-xs"
+                style={{ backgroundColor: catHexBg, color: catHexText, borderColor: `${catHexText}44` }}
+              >
+                {catCodeInput || 'KODE'} &bull; {catNameInput || 'Nama Kategori'}
+              </span>
+            </div>
+          </div>
+
+          <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
+            {categoryModalState.mode === 'edit' &&
+            categoryModalState.editingCode &&
+            !categoryMetaMap.get(categoryModalState.editingCode)?.isSystemDefault ? (
+              <button
+                type="button"
+                onClick={() => handleDeleteCategory(categoryModalState.editingCode!)}
+                className="inline-flex items-center gap-1 px-3 py-2 text-rose-600 hover:bg-rose-50 rounded-xl font-bold transition"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Hapus</span>
+              </button>
+            ) : <div />}
+
+            <div className="flex items-center gap-2 ml-auto">
+              <button
+                type="button"
+                onClick={() => setCategoryModalState({ isOpen: false, mode: 'add' })}
+                className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-medium"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold shadow-sm"
+              >
+                Simpan Kategori
+              </button>
+            </div>
+          </div>
+        </form>
       </Modal>
 
       {/* Admin Login Modal for unauthorized edits */}

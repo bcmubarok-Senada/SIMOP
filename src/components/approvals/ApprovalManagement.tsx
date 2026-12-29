@@ -2,10 +2,10 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { storageService } from '../../services/storage';
 import { ApprovalRequest, ApprovalType, ApprovalStatus, SenadaCategoryCode } from '../../types';
-import { isAdminRole, isTLRole, TL_ROLES, getRoleBadgeClass, SHIFT_DEFINITIONS, SENADA_CATEGORIES } from '../../utils/constants';
+import { isAdminRole, isTLRole, TL_ROLES, getRoleBadgeClass } from '../../utils/constants';
 import {
   CheckCircle2, XCircle, Clock, AlertCircle, Plus,
-  FileText, ArrowLeftRight, Calendar, User, Search, Filter, Layers, RefreshCw, Check
+  FileText, ArrowLeftRight, Calendar, User, Search, Filter, Layers, RefreshCw, Check, Info
 } from 'lucide-react';
 import { Modal } from '../ui/Modal';
 
@@ -24,6 +24,7 @@ export const ApprovalManagement: React.FC = () => {
 
   const allUsers = useMemo(() => storageService.getUsers(), [dataVersion]);
   const schedules = useMemo(() => storageService.getSchedules(), [dataVersion]);
+  const senadaCategories = useMemo(() => storageService.getSenadaCategories(), [dataVersion]);
 
   // TL users list
   const tlUsersList = useMemo(() => {
@@ -62,10 +63,11 @@ export const ApprovalManagement: React.FC = () => {
   });
   const [reqReason, setReqReason] = useState('');
 
-  // Reset target TL default when modal opens
+  // Reset target TL default & category flag when modal opens
   useEffect(() => {
     if (isCreateModalOpen) {
       setReqTargetTlRole(defaultTargetTl);
+      setReqIncludeCategoryChange(false);
     }
   }, [isCreateModalOpen, defaultTargetTl]);
 
@@ -82,9 +84,20 @@ export const ApprovalManagement: React.FC = () => {
   // Fields for Perubahan Shift
   const [reqTargetShift, setReqTargetShift] = useState('P2');
 
-  // Fields for Perubahan Kategori
+  // Fields for Perubahan Kategori & Flagging Kategori pada Tukar/Ubah Shift
   const [reqOriginalCategory, setReqOriginalCategory] = useState<string>('PM');
   const [reqTargetCategory, setReqTargetCategory] = useState<string>('IP');
+  const [reqIncludeCategoryChange, setReqIncludeCategoryChange] = useState<boolean>(false);
+  const [reqCurrentCategoryB, setReqCurrentCategoryB] = useState<string>('PM');
+  const [reqRequestedCategoryA, setReqRequestedCategoryA] = useState<string>('IP');
+  const [reqRequestedCategoryB, setReqRequestedCategoryB] = useState<string>('PM');
+
+  const getSenadaCategoryFor = (userId: string, date: string): string => {
+    if (!userId || !date) return senadaCategories[0]?.code || 'PM';
+    const senadaList = storageService.getSenadaAssignments();
+    const found = senadaList.find(s => s.userId === userId && s.date === date);
+    return found?.category || senadaCategories[0]?.code || 'PM';
+  };
 
   // Auto-detect shifts and categories on date/user change
   useEffect(() => {
@@ -94,13 +107,12 @@ export const ApprovalManagement: React.FC = () => {
       if (userSched) {
         setReqOriginalShiftA(userSched.shiftCode);
       }
-      const senadaList = storageService.getSenadaAssignments();
-      const userSenada = senadaList.find(s => s.userId === activeAppId && s.date === reqStartDate);
-      if (userSenada) {
-        setReqOriginalCategory(userSenada.category);
-      }
+      const detectedCat = getSenadaCategoryFor(activeAppId, reqStartDate);
+      setReqOriginalCategory(detectedCat);
+      const fallbackNext = senadaCategories.find(c => c.code !== detectedCat)?.code || detectedCat;
+      setReqRequestedCategoryA(prev => (prev ? prev : fallbackNext));
     }
-  }, [reqStartDate, reqApplicantUserId, currentUser?.id, isCreateModalOpen]);
+  }, [reqStartDate, reqApplicantUserId, currentUser?.id, isCreateModalOpen, schedules, senadaCategories]);
 
   useEffect(() => {
     if (reqSwapUserId) {
@@ -108,8 +120,10 @@ export const ApprovalManagement: React.FC = () => {
       if (partnerSched) {
         setReqProposedShiftA(partnerSched.shiftCode);
       }
+      const partnerCat = getSenadaCategoryFor(reqSwapUserId, reqSwapDate);
+      setReqCurrentCategoryB(partnerCat);
     }
-  }, [reqSwapUserId, reqSwapDate]);
+  }, [reqSwapUserId, reqSwapDate, schedules, senadaCategories]);
 
   // Action Modal (Approve / Reject) state
   const [isActionModalOpen, setIsActionModalOpen] = useState(false);
@@ -225,6 +239,27 @@ export const ApprovalManagement: React.FC = () => {
       // Perubahan Kategori specific fields
       currentCategory: reqType === 'Perubahan Kategori' ? reqOriginalCategory : undefined,
       requestedCategory: reqType === 'Perubahan Kategori' ? reqTargetCategory : undefined,
+      // Flagging info for automatic Senada category update on Tukar Jadwal / Perubahan Shift
+      includeCategoryChange:
+        (reqType === 'Tukar Jadwal' || reqType === 'Perubahan Shift') && reqIncludeCategoryChange
+          ? true
+          : undefined,
+      currentCategoryA:
+        (reqType === 'Tukar Jadwal' || reqType === 'Perubahan Shift') && reqIncludeCategoryChange
+          ? reqOriginalCategory
+          : undefined,
+      requestedCategoryA:
+        (reqType === 'Tukar Jadwal' || reqType === 'Perubahan Shift') && reqIncludeCategoryChange
+          ? reqRequestedCategoryA
+          : undefined,
+      currentCategoryB:
+        reqType === 'Tukar Jadwal' && reqIncludeCategoryChange
+          ? reqCurrentCategoryB
+          : undefined,
+      requestedCategoryB:
+        reqType === 'Tukar Jadwal' && reqIncludeCategoryChange
+          ? reqRequestedCategoryB
+          : undefined,
       status: 'Pending',
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -266,6 +301,7 @@ export const ApprovalManagement: React.FC = () => {
     addToast(`Permohonan #${ticketNo} berhasil diajukan!`, 'success');
     setIsCreateModalOpen(false);
     setReqReason('');
+    setReqIncludeCategoryChange(false);
     reloadData();
   };
 
@@ -403,6 +439,78 @@ export const ApprovalManagement: React.FC = () => {
           if (senB) senB.shiftCode = shiftA;
         }
 
+        // Jika ada flag ganti kategori otomatis pada Tukar Jadwal
+        let categoryFlagNote = '';
+        if (selectedApproval.includeCategoryChange) {
+          const nowIso = new Date().toISOString();
+          const applySwapCategory = (
+            userObj: typeof userAObj,
+            userId: string,
+            date: string,
+            newShift: string,
+            requestedCat: string | undefined,
+            label: string
+          ) => {
+            if (!requestedCat) return '';
+            const idx = senadaList.findIndex(s => s.userId === userId && s.date === date);
+            if (['X', 'C', 'I', 'S'].includes(newShift)) {
+              if (idx >= 0) senadaList.splice(idx, 1);
+              return `${label}: Libur (kategori dihapus)`;
+            }
+            const prevCat = idx >= 0 ? senadaList[idx].category : '-';
+            if (idx >= 0) {
+              senadaList[idx].category = requestedCat;
+              senadaList[idx].shiftCode = newShift;
+              senadaList[idx].updatedAt = nowIso;
+            } else if (userObj) {
+              senadaList.push({
+                id: `sen-${userObj.id}-${date}`,
+                userId: userObj.id,
+                npp: userObj.npp,
+                userName: userObj.name,
+                teamId: userObj.teamId,
+                date,
+                shiftCode: newShift,
+                category: requestedCat,
+                createdAt: nowIso,
+                updatedAt: nowIso,
+              });
+            }
+            if (prevCat !== requestedCat) {
+              storageService.addSenadaHistory({
+                id: `sh-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                assignmentId: `sen-${userId}-${date}`,
+                userId,
+                date,
+                previousCategory: prevCat,
+                newCategory: requestedCat,
+                reason: `Otomatis dari Approval Tukar Jadwal #${selectedApproval.ticketNumber}`,
+                changedBy: `${currentUser.name} (${currentUser.role})`,
+                changedAt: nowIso,
+              });
+            }
+            return `${label}: ${prevCat} -> ${requestedCat}`;
+          };
+
+          const noteA = applySwapCategory(
+            userAObj,
+            selectedApproval.userId,
+            dateA,
+            shiftB,
+            selectedApproval.requestedCategoryA,
+            selectedApproval.userName
+          );
+          const noteB = applySwapCategory(
+            userBObj,
+            selectedApproval.swapWithUserId,
+            dateB,
+            shiftA,
+            selectedApproval.requestedCategoryB,
+            selectedApproval.swapWithUserName || 'Rekan'
+          );
+          categoryFlagNote = ` | Kategori Senada otomatis: ${[noteA, noteB].filter(Boolean).join('; ')}`;
+        }
+
         storageService.saveSenadaAssignments(senadaList);
 
         // Audit Log for the swap
@@ -412,12 +520,13 @@ export const ApprovalManagement: React.FC = () => {
           userRole: currentUser.role,
           action: 'Eksekusi Tukar Shift Otomatis',
           module: 'Sistem Approval & Jadwal',
-          notes: `Tukar shift berhasil: ${selectedApproval.userName} (${shiftA} -> ${shiftB}) tgl ${dateA} bertukar dengan ${selectedApproval.swapWithUserName} (${shiftB} -> ${shiftA}) tgl ${dateB}`,
+          notes: `Tukar shift berhasil: ${selectedApproval.userName} (${shiftA} -> ${shiftB}) tgl ${dateA} bertukar dengan ${selectedApproval.swapWithUserName} (${shiftB} -> ${shiftA}) tgl ${dateB}${categoryFlagNote}`,
         });
       } else if (selectedApproval.type === 'Perubahan Shift') {
         const date = selectedApproval.startDate;
         const newShift = selectedApproval.requestedShift || 'P1';
         const oldShift = selectedApproval.currentShift || selectedApproval.originalShiftUserA || 'P1';
+        const isOffShift = ['X', 'C', 'I', 'S'].includes(newShift);
 
         storageService.updateScheduleCell(
           selectedApproval.userId,
@@ -428,9 +537,57 @@ export const ApprovalManagement: React.FC = () => {
         );
 
         const senadaList = storageService.getSenadaAssignments();
-        const sen = senadaList.find(s => s.userId === selectedApproval.userId && s.date === date);
-        if (sen) {
-          sen.shiftCode = newShift;
+        const senIdx = senadaList.findIndex(s => s.userId === selectedApproval.userId && s.date === date);
+        let categoryFlagNote = '';
+
+        if (isOffShift) {
+          if (senIdx >= 0) {
+            senadaList.splice(senIdx, 1);
+            storageService.saveSenadaAssignments(senadaList);
+            if (selectedApproval.includeCategoryChange) {
+              categoryFlagNote = ' | Kategori Senada dihapus (status Libur/Izin/Cuti/Sakit)';
+            }
+          }
+        } else if (selectedApproval.includeCategoryChange && selectedApproval.requestedCategoryA) {
+          const newCat = selectedApproval.requestedCategoryA;
+          const prevCat = senIdx >= 0 ? senadaList[senIdx].category : '-';
+          const nowIso = new Date().toISOString();
+          if (senIdx >= 0) {
+            senadaList[senIdx].shiftCode = newShift;
+            senadaList[senIdx].category = newCat;
+            senadaList[senIdx].updatedAt = nowIso;
+          } else {
+            const userObj = storageService.getUserById(selectedApproval.userId);
+            senadaList.push({
+              id: `sen-${selectedApproval.userId}-${date}`,
+              userId: selectedApproval.userId,
+              npp: userObj?.npp || '',
+              userName: selectedApproval.userName,
+              teamId: selectedApproval.teamId,
+              date,
+              shiftCode: newShift,
+              category: newCat,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            });
+          }
+          storageService.saveSenadaAssignments(senadaList);
+          if (prevCat !== newCat) {
+            storageService.addSenadaHistory({
+              id: `sh-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              assignmentId: `sen-${selectedApproval.userId}-${date}`,
+              userId: selectedApproval.userId,
+              date,
+              previousCategory: prevCat,
+              newCategory: newCat,
+              reason: `Otomatis dari Approval Perubahan Shift #${selectedApproval.ticketNumber}`,
+              changedBy: `${currentUser.name} (${currentUser.role})`,
+              changedAt: nowIso,
+            });
+          }
+          categoryFlagNote = ` | Kategori Senada otomatis: ${prevCat} -> ${newCat}`;
+        } else if (senIdx >= 0) {
+          senadaList[senIdx].shiftCode = newShift;
           storageService.saveSenadaAssignments(senadaList);
         }
 
@@ -440,18 +597,20 @@ export const ApprovalManagement: React.FC = () => {
           userRole: currentUser.role,
           action: 'Eksekusi Perubahan Shift Otomatis',
           module: 'Sistem Approval & Jadwal',
-          notes: `Perubahan shift ${selectedApproval.userName} tgl ${date} dari ${oldShift} menjadi ${newShift}`,
+          notes: `Perubahan shift ${selectedApproval.userName} tgl ${date} dari ${oldShift} menjadi ${newShift}${categoryFlagNote}`,
         });
       } else if (selectedApproval.type === 'Perubahan Kategori') {
         const date = selectedApproval.startDate;
         const newCat = (selectedApproval.requestedCategory || 'PM') as SenadaCategoryCode;
         const oldCat = selectedApproval.currentCategory || 'PM';
+        const nowIso = new Date().toISOString();
 
         const senadaList = storageService.getSenadaAssignments();
         const idx = senadaList.findIndex(s => s.userId === selectedApproval.userId && s.date === date);
+        const prevCat = idx >= 0 ? senadaList[idx].category : oldCat;
         if (idx >= 0) {
           senadaList[idx].category = newCat;
-          senadaList[idx].updatedAt = new Date().toISOString();
+          senadaList[idx].updatedAt = nowIso;
         } else {
           const userObj = storageService.getUserById(selectedApproval.userId);
           const userSched = schedules.find(s => s.userId === selectedApproval.userId && s.date === date);
@@ -464,11 +623,25 @@ export const ApprovalManagement: React.FC = () => {
             date: date,
             shiftCode: userSched?.shiftCode || 'P1',
             category: newCat,
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
+            createdAt: nowIso,
+            updatedAt: nowIso,
           });
         }
         storageService.saveSenadaAssignments(senadaList);
+
+        if (prevCat !== newCat) {
+          storageService.addSenadaHistory({
+            id: `sh-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            assignmentId: `sen-${selectedApproval.userId}-${date}`,
+            userId: selectedApproval.userId,
+            date,
+            previousCategory: prevCat,
+            newCategory: newCat,
+            reason: `Approval Perubahan Kategori #${selectedApproval.ticketNumber}`,
+            changedBy: `${currentUser.name} (${currentUser.role})`,
+            changedAt: nowIso,
+          });
+        }
 
         storageService.addAuditLog({
           userId: currentUser.id,
@@ -754,9 +927,18 @@ export const ApprovalManagement: React.FC = () => {
                               <span>&harr;</span>
                               <span>Rekan: <strong>{item.proposedShiftUserA || '-'}</strong> ({item.swapDate || item.startDate})</span>
                             </div>
+                            {item.includeCategoryChange && (
+                              <div className="inline-flex flex-wrap items-center gap-1 px-2 py-0.5 rounded bg-teal-50 border border-teal-200 text-teal-800 text-[10px] font-bold">
+                                <Layers className="w-3 h-3 text-teal-600 shrink-0" />
+                                <span>
+                                  Ubah Kategori Otomatis: Pemohon {item.currentCategoryA || '-'} &rarr; {item.requestedCategoryA || '-'}
+                                  {item.requestedCategoryB ? ` | Rekan ${item.currentCategoryB || '-'} → ${item.requestedCategoryB}` : ''}
+                                </span>
+                              </div>
+                            )}
                           </div>
                         ) : item.type === 'Perubahan Shift' ? (
-                          <div className="space-y-0.5">
+                          <div className="space-y-1">
                             <div className="text-slate-800 font-semibold flex items-center gap-1.5">
                               <RefreshCw className="w-3 h-3 text-blue-600" />
                               <span>Shift: <span className="line-through text-slate-400">{item.currentShift || item.originalShiftUserA || '-'}</span> &rarr; <span className="text-blue-700 font-bold">{item.requestedShift || item.proposedShiftUserA}</span></span>
@@ -764,6 +946,14 @@ export const ApprovalManagement: React.FC = () => {
                             <div className="text-[10px] text-slate-500">
                               Tanggal Dinas: {item.startDate}
                             </div>
+                            {item.includeCategoryChange && (
+                              <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-teal-50 border border-teal-200 text-teal-800 text-[10px] font-bold">
+                                <Layers className="w-3 h-3 text-teal-600 shrink-0" />
+                                <span>
+                                  Ubah Kategori Otomatis: {item.currentCategoryA || '-'} &rarr; {item.requestedCategoryA || '-'}
+                                </span>
+                              </div>
+                            )}
                           </div>
                         ) : item.type === 'Perubahan Kategori' ? (
                           <div className="space-y-0.5">
@@ -1077,6 +1267,90 @@ export const ApprovalManagement: React.FC = () => {
                   </div>
                 </div>
               </div>
+
+              {/* Flagging Info: Ubah / Tukar Kategori Senada Otomatis */}
+              <div className="p-3 bg-teal-50/70 rounded-xl border border-teal-200 space-y-2.5">
+                <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={reqIncludeCategoryChange}
+                    onChange={e => {
+                      const checked = e.target.checked;
+                      setReqIncludeCategoryChange(checked);
+                      if (checked) {
+                        setReqRequestedCategoryA(reqCurrentCategoryB || reqOriginalCategory);
+                        setReqRequestedCategoryB(reqOriginalCategory || reqCurrentCategoryB);
+                      }
+                    }}
+                    className="mt-0.5 w-4 h-4 rounded border-teal-300 text-teal-600 focus:ring-teal-500"
+                  />
+                  <div>
+                    <div className="font-bold text-teal-900 flex items-center gap-1.5">
+                      <Layers className="w-3.5 h-3.5 text-teal-600" />
+                      <span>Sekaligus ubah / tukar Kategori Senada</span>
+                    </div>
+                    <p className="text-[11px] text-teal-700/90 leading-snug mt-0.5">
+                      Aktifkan penanda ini bila pengajuan tukar jadwal disertai perubahan kategori. Saat disetujui Admin/TL, Kategori Senada akan berubah otomatis.
+                    </p>
+                  </div>
+                </label>
+
+                {reqIncludeCategoryChange && (
+                  <div className="pt-2 border-t border-teal-200/70 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2 text-[11px] bg-white px-2.5 py-1.5 rounded-lg border border-teal-100">
+                      <span className="text-slate-600">
+                        Saat ini: Pemohon <strong className="text-teal-800">{reqOriginalCategory}</strong> &bull; Rekan <strong className="text-teal-800">{reqCurrentCategoryB}</strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReqRequestedCategoryA(reqCurrentCategoryB);
+                          setReqRequestedCategoryB(reqOriginalCategory);
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-teal-600 hover:bg-teal-700 text-white font-bold text-[10px] transition shrink-0"
+                      >
+                        <ArrowLeftRight className="w-3 h-3" />
+                        <span>Tukar Kategori</span>
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block font-semibold text-teal-900 mb-1">
+                          Kategori Baru Pemohon ({selectedApplicant?.name?.split(' ')[0] || 'Anda'})
+                        </label>
+                        <select
+                          value={reqRequestedCategoryA}
+                          onChange={e => setReqRequestedCategoryA(e.target.value)}
+                          className="w-full px-3 py-2 bg-white border border-teal-200 rounded-xl font-bold text-teal-800"
+                        >
+                          {senadaCategories.map(c => (
+                            <option key={c.code} value={c.code}>
+                              {c.code} - {c.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-teal-900 mb-1">
+                          Kategori Baru Rekan ({selectedSwapPartner?.name?.split(' ')[0] || 'Rekan'})
+                        </label>
+                        <select
+                          value={reqRequestedCategoryB}
+                          onChange={e => setReqRequestedCategoryB(e.target.value)}
+                          className="w-full px-3 py-2 bg-white border border-teal-200 rounded-xl font-bold text-teal-800"
+                        >
+                          {senadaCategories.map(c => (
+                            <option key={c.code} value={c.code}>
+                              {c.code} - {c.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -1135,6 +1409,52 @@ export const ApprovalManagement: React.FC = () => {
                   {reqStartDate}: Shift {reqOriginalShiftA} &rarr; Shift {reqTargetShift}
                 </span>
               </div>
+
+              {/* Flagging Info: Ubah Kategori Senada Otomatis */}
+              <div className="p-3 bg-teal-50/70 rounded-xl border border-teal-200 space-y-2.5">
+                <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={reqIncludeCategoryChange}
+                    onChange={e => setReqIncludeCategoryChange(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 rounded border-teal-300 text-teal-600 focus:ring-teal-500"
+                  />
+                  <div>
+                    <div className="font-bold text-teal-900 flex items-center gap-1.5">
+                      <Layers className="w-3.5 h-3.5 text-teal-600" />
+                      <span>Sekaligus ubah Kategori Senada</span>
+                    </div>
+                    <p className="text-[11px] text-teal-700/90 leading-snug mt-0.5">
+                      Kategori Senada akan langsung diperbarui otomatis saat pengajuan perubahan shift ini disetujui.
+                    </p>
+                  </div>
+                </label>
+
+                {reqIncludeCategoryChange && (
+                  <div className="pt-2 border-t border-teal-200/70 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-semibold text-teal-900 mb-1">Kategori Saat Ini</label>
+                      <div className="px-3 py-2 bg-white/80 border border-teal-100 rounded-xl font-bold text-slate-700">
+                        {reqOriginalCategory} - {senadaCategories.find(c => c.code === reqOriginalCategory)?.name || reqOriginalCategory}
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-teal-900 mb-1">Kategori Baru yang Diminta</label>
+                      <select
+                        value={reqRequestedCategoryA}
+                        onChange={e => setReqRequestedCategoryA(e.target.value)}
+                        className="w-full px-3 py-2 bg-white border border-teal-200 rounded-xl font-bold text-teal-800"
+                      >
+                        {senadaCategories.map(c => (
+                          <option key={c.code} value={c.code}>
+                            {c.code} - {c.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -1164,7 +1484,7 @@ export const ApprovalManagement: React.FC = () => {
                     onChange={e => setReqOriginalCategory(e.target.value)}
                     className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-bold text-slate-800"
                   >
-                    {SENADA_CATEGORIES.map(c => (
+                    {senadaCategories.map(c => (
                       <option key={c.code} value={c.code}>
                         {c.code} - {c.name}
                       </option>
@@ -1178,7 +1498,7 @@ export const ApprovalManagement: React.FC = () => {
                     onChange={e => setReqTargetCategory(e.target.value)}
                     className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-bold text-teal-700"
                   >
-                    {SENADA_CATEGORIES.map(c => (
+                    {senadaCategories.map(c => (
                       <option key={c.code} value={c.code}>
                         {c.code} - {c.name}
                       </option>
@@ -1285,6 +1605,17 @@ export const ApprovalManagement: React.FC = () => {
               {selectedApproval?.type === 'Perubahan Kategori' && (
                 <div className="text-[10px] text-emerald-700">
                   Kategori Senada {selectedApproval.userName} akan diubah menjadi {selectedApproval.requestedCategory} pada {selectedApproval.startDate}.
+                </div>
+              )}
+              {selectedApproval?.includeCategoryChange && (
+                <div className="p-2 rounded-lg bg-teal-50 border border-teal-200 text-teal-800 text-[10px] font-semibold flex items-start gap-1.5">
+                  <Info className="w-3.5 h-3.5 text-teal-600 shrink-0 mt-0.5" />
+                  <span>
+                    Perubahan Kategori Senada otomatis aktif:{' '}
+                    {selectedApproval.type === 'Tukar Jadwal'
+                      ? `${selectedApproval.userName} (${selectedApproval.currentCategoryA || '-'} → ${selectedApproval.requestedCategoryA || '-'}) dan ${selectedApproval.swapWithUserName || 'Rekan'} (${selectedApproval.currentCategoryB || '-'} → ${selectedApproval.requestedCategoryB || '-'}).`
+                      : `${selectedApproval.userName} (${selectedApproval.currentCategoryA || '-'} → ${selectedApproval.requestedCategoryA || '-'}) pada ${selectedApproval.startDate}.`}
+                  </span>
                 </div>
               )}
             </div>

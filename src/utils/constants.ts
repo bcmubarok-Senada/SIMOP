@@ -190,29 +190,40 @@ export const DEFAULT_SHIFT_DEFINITIONS: Record<string, ShiftMeta> = {
 
 export const SHIFT_DEFINITIONS = DEFAULT_SHIFT_DEFINITIONS;
 
-export const SENADA_CATEGORIES = [
+export const DEFAULT_SENADA_CATEGORIES = [
   {
-    code: 'PM' as const,
+    code: 'PM',
     name: 'Permintaan dan Informasi',
     description: 'Menangani kebutuhan permohonan data dan info teknis.',
     colorBg: 'bg-emerald-500',
     colorBadge: 'bg-emerald-100 text-emerald-800 border-emerald-300',
+    hexBg: '#d1fae5',
+    hexText: '#065f46',
+    isSystemDefault: true,
   },
   {
-    code: 'IP' as const,
+    code: 'IP',
     name: 'Informasi dan Pengaduan',
     description: 'Menangani aduan pelayanan dan pengusutan keluhan.',
     colorBg: 'bg-blue-500',
     colorBadge: 'bg-blue-100 text-blue-800 border-blue-300',
+    hexBg: '#dbeafe',
+    hexText: '#1e40af',
+    isSystemDefault: true,
   },
   {
-    code: 'IM' as const,
+    code: 'IM',
     name: 'Informasi Permintaan',
     description: 'Menangani informasi umum tindak lanjut permohonan.',
     colorBg: 'bg-amber-500',
     colorBadge: 'bg-amber-100 text-amber-800 border-amber-300',
+    hexBg: '#fef3c7',
+    hexText: '#92400e',
+    isSystemDefault: true,
   },
 ];
+
+export const SENADA_CATEGORIES = DEFAULT_SENADA_CATEGORIES;
 
 export const DEFAULT_TEAMS: Team[] = [
   { id: 'team-1', name: 'Team 1', type: 'PETUGAS', description: 'Tim Operasional Petugas 1' },
@@ -278,6 +289,11 @@ export function isTLRole(role: RoleType | string): boolean {
 export function isAdminRole(role: RoleType | string): boolean {
   if (!role) return false;
   return role === 'MASTER' || role === 'KOORDINATOR' || isTLRole(role) || role === 'QA';
+}
+
+export function canEditShiftRequirements(role: RoleType | string): boolean {
+  if (!role) return false;
+  return role === 'MASTER' || role === 'KOORDINATOR' || isTLRole(role);
 }
 
 export function getRoleBadgeClass(role: RoleType | string): string {

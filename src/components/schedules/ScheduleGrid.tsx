@@ -7,7 +7,7 @@ import {
 } from '../../types';
 import {
   SHIFT_DEFINITIONS, MONTH_NAMES_ID, DAY_NAMES_ID,
-  isAdminRole
+  isAdminRole, canEditShiftRequirements
 } from '../../utils/constants';
 import {
   exportSchedulesToExcel, downloadScheduleTemplate, parseScheduleExcel
@@ -16,7 +16,7 @@ import {
   Calendar, ChevronLeft, ChevronRight, Download, Upload,
   Printer, Copy, FileText, Check, AlertTriangle, Layers,
   Search, SlidersHorizontal, RefreshCw, Plus, Trash2, Eye,
-  History, KeyRound, Edit2, Loader2
+  History, KeyRound, Edit2, Loader2, Lock
 } from 'lucide-react';
 import { Modal } from '../ui/Modal';
 import { ScheduleHistoryModal } from './ScheduleHistoryModal';
@@ -26,6 +26,7 @@ import { ShiftReferenceModal } from '../settings/ShiftReferenceModal';
 export const ScheduleGrid: React.FC = () => {
   const { currentUser, addToast, refreshData, dataVersion } = useAuth();
   const isAdmin = currentUser ? isAdminRole(currentUser.role) : false;
+  const canEditReq = currentUser ? canEditShiftRequirements(currentUser.role) : false;
   const [isHistoryModalOpen, setIsHistoryModalOpen] = useState(false);
   const [isAdminLoginModalOpen, setIsAdminLoginModalOpen] = useState(false);
 
@@ -59,7 +60,7 @@ export const ScheduleGrid: React.FC = () => {
   const [bulkEndDay, setBulkEndDay] = useState(30);
   const [bulkShiftCode, setBulkShiftCode] = useState('P1');
 
-  // Shift Requirement settings modal state
+  // Shift Requirement settings modal state (Default Global)
   const [isRequirementModalOpen, setIsRequirementModalOpen] = useState(false);
   const [requirementsState, setRequirementsState] = useState<ShiftRequirement[]>(() =>
     storageService.getShiftRequirements()
@@ -67,6 +68,14 @@ export const ScheduleGrid: React.FC = () => {
   useEffect(() => {
     setRequirementsState(storageService.getShiftRequirements());
   }, [dataVersion]);
+
+  // Per-Date Shift Requirement modal state & selected day for detail panel
+  const [selectedQuotaDate, setSelectedQuotaDate] = useState<string>(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  });
+  const [quotaModalDate, setQuotaModalDate] = useState<string | null>(null);
+  const [quotaModalCounts, setQuotaModalCounts] = useState<Record<string, number>>({});
 
   // Shift Reference add/edit modal state
   const [shiftModalState, setShiftModalState] = useState<{
@@ -419,29 +428,144 @@ export const ScheduleGrid: React.FC = () => {
     }
   };
 
-  // Shift requirements calculation per day or monthly average
+  // Shift requirements calculation per day (supports per-date overrides + global fallback)
   const shiftRequirements = useMemo(() => storageService.getShiftRequirements(), [dataVersion]);
-  const coreShifts = ['P1', 'P2', 'P3', 'P4', 'P5'];
+  const dailyShiftReqs = useMemo(() => storageService.getDailyShiftRequirements(), [dataVersion]);
+  const coreShifts = useMemo(() => {
+    const base = ['P1', 'P2', 'P3', 'P4', 'P5'];
+    const extras = shiftRequirements
+      .map(r => r.shiftCode)
+      .filter(code => !base.includes(code));
+    return [...base, ...extras];
+  }, [shiftRequirements]);
 
-  // Calculate actual person count per shift for today in a single pass
-  const todayDateStr = getDateStr(new Date().getDate());
-  const dailyShiftStats = useMemo(() => {
-    const counts = new Map<string, number>();
+  const monthPrefix = `${year}-${String(month + 1).padStart(2, '0')}-`;
+
+  // Single-pass O(schedules) monthly actual counts by date & shiftCode
+  const monthlyActualCountsByDate = useMemo(() => {
+    const byDate = new Map<string, Map<string, number>>();
     for (let i = 0; i < schedules.length; i++) {
       const s = schedules[i];
-      if (s.date !== todayDateStr) continue;
-      counts.set(s.shiftCode, (counts.get(s.shiftCode) || 0) + 1);
+      if (!s.date.startsWith(monthPrefix) && s.date !== selectedQuotaDate) continue;
+      let dateCounts = byDate.get(s.date);
+      if (!dateCounts) {
+        dateCounts = new Map<string, number>();
+        byDate.set(s.date, dateCounts);
+      }
+      dateCounts.set(s.shiftCode, (dateCounts.get(s.shiftCode) || 0) + 1);
     }
+    return byDate;
+  }, [schedules, monthPrefix, selectedQuotaDate]);
+
+  const getActualForDateShift = (dateStr: string, code: string): number => {
+    const dateCounts = monthlyActualCountsByDate.get(dateStr);
+    if (!dateCounts) return 0;
+    return (dateCounts.get(code) || 0) + (dateCounts.get(`${code}A`) || 0);
+  };
+
+  // Detailed stats for the currently selected date (used in the breakdown card below grid)
+  const todayDateStr = (() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  })();
+
+  const selectedDateShiftStats = useMemo(() => {
     return coreShifts.map(code => {
-      const req = shiftRequirements.find(r => r.shiftCode === code)?.requiredCount || 2;
-      const actual = (counts.get(code) || 0) + (counts.get(`${code}A`) || 0);
+      const req = storageService.getRequiredCountForDate(
+        selectedQuotaDate,
+        code,
+        dailyShiftReqs,
+        shiftRequirements
+      );
+      const actual = getActualForDateShift(selectedQuotaDate, code);
       const diff = actual - req;
       let status: 'Terpenuhi' | 'Kurang' | 'Lebih' = 'Terpenuhi';
       if (diff < 0) status = 'Kurang';
       else if (diff > 0) status = 'Lebih';
-      return { code, req, actual, diff, status };
+      const hasOverride = typeof dailyShiftReqs[selectedQuotaDate]?.[code] === 'number';
+      return { code, req, actual, diff, status, hasOverride };
     });
-  }, [schedules, todayDateStr, shiftRequirements]);
+  }, [coreShifts, selectedQuotaDate, dailyShiftReqs, shiftRequirements, monthlyActualCountsByDate]);
+
+  const openQuotaModal = (dateStr: string) => {
+    if (!canEditReq) return;
+    const initial: Record<string, number> = {};
+    coreShifts.forEach(code => {
+      initial[code] = storageService.getRequiredCountForDate(
+        dateStr,
+        code,
+        dailyShiftReqs,
+        shiftRequirements
+      );
+    });
+    setQuotaModalCounts(initial);
+    setQuotaModalDate(dateStr);
+  };
+
+  const handleShiftSelectedQuotaDate = (deltaDays: number) => {
+    const [y, m, d] = selectedQuotaDate.split('-').map(Number);
+    const dt = new Date(y, m - 1, d + deltaDays);
+    const nextStr = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+    setSelectedQuotaDate(nextStr);
+    if (dt.getMonth() !== month || dt.getFullYear() !== year) {
+      setCurrentDate(new Date(dt.getFullYear(), dt.getMonth(), 1));
+    }
+  };
+
+  const handleSaveQuotaSingleDate = () => {
+    if (!quotaModalDate || !canEditReq || !currentUser) return;
+    storageService.setDailyShiftRequirementsForDate(quotaModalDate, quotaModalCounts);
+    storageService.addAuditLog({
+      userId: currentUser.id,
+      userName: currentUser.name,
+      userRole: currentUser.role,
+      action: 'Atur Kuota Shift Harian',
+      module: 'Sistem Jadwal',
+      notes: `Kuota shift tanggal ${quotaModalDate} diperbarui: ${Object.entries(quotaModalCounts).map(([k, v]) => `${k}=${v}`).join(', ')}`,
+    });
+    setSelectedQuotaDate(quotaModalDate);
+    setQuotaModalDate(null);
+    refreshData();
+    addToast(`Kuota kebutuhan shift tanggal ${quotaModalDate} berhasil disimpan!`, 'success');
+  };
+
+  const handleApplyQuotaToMonth = () => {
+    if (!quotaModalDate || !canEditReq || !currentUser) return;
+    const allMonthDates = daysArray.map(day => getDateStr(day));
+    storageService.applyDailyShiftRequirementsToDates(allMonthDates, quotaModalCounts);
+    storageService.addAuditLog({
+      userId: currentUser.id,
+      userName: currentUser.name,
+      userRole: currentUser.role,
+      action: 'Terapkan Kuota Shift Sebulan',
+      module: 'Sistem Jadwal',
+      notes: `Kuota shift diterapkan ke seluruh ${allMonthDates.length} hari di ${MONTH_NAMES_ID[month]} ${year}: ${Object.entries(quotaModalCounts).map(([k, v]) => `${k}=${v}`).join(', ')}`,
+    });
+    setQuotaModalDate(null);
+    refreshData();
+    addToast(`Kuota shift berhasil diterapkan untuk seluruh hari di ${MONTH_NAMES_ID[month]} ${year}!`, 'success');
+  };
+
+  const handleSaveQuotaAsGlobalDefault = () => {
+    if (!canEditReq || !currentUser) return;
+    const nextGlobal: ShiftRequirement[] = coreShifts.map(code => ({
+      shiftCode: code as ShiftCode,
+      requiredCount: quotaModalCounts[code] ?? 1,
+    }));
+    storageService.saveShiftRequirements(nextGlobal);
+    setRequirementsState(nextGlobal);
+    storageService.addAuditLog({
+      userId: currentUser.id,
+      userName: currentUser.name,
+      userRole: currentUser.role,
+      action: 'Atur Default Global Kuota Shift',
+      module: 'Sistem Jadwal',
+      notes: `Default global kuota shift diperbarui: ${nextGlobal.map(r => `${r.shiftCode}=${r.requiredCount}`).join(', ')}`,
+    });
+    setQuotaModalDate(null);
+    refreshData();
+    addToast('Kuota default global berhasil diperbarui!', 'success');
+  };
 
   // Excel Export Handler
   const handleExportExcel = () => {
@@ -832,6 +956,7 @@ export const ScheduleGrid: React.FC = () => {
                   Personil / Team
                 </th>
                 {daysArray.map(day => {
+                  const dateStr = getDateStr(day);
                   const dayDate = new Date(year, month, day);
                   const dayOfWeek = dayDate.getDay(); // 0 = Sun
                   const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
@@ -839,19 +964,36 @@ export const ScheduleGrid: React.FC = () => {
                     day === new Date().getDate() &&
                     month === new Date().getMonth() &&
                     year === new Date().getFullYear();
+                  const isSelectedDay = dateStr === selectedQuotaDate;
 
                   return (
                     <th
                       key={day}
-                      className={`py-2 px-1 min-w-[42px] text-center border-r border-slate-200/60 font-semibold ${
-                        isCurrentDay
+                      onClick={() => {
+                        if (scheduleCategory === 'PETUGAS') {
+                          setSelectedQuotaDate(dateStr);
+                        }
+                      }}
+                      title={
+                        scheduleCategory === 'PETUGAS'
+                          ? canEditReq
+                            ? `Pilih tanggal ${dateStr} untuk lihat detail kuota (klik sel di bawah tabel untuk ubah kuota)`
+                            : `Lihat detail Kebutuhan vs Aktual tanggal ${dateStr}`
+                          : undefined
+                      }
+                      className={`py-2 px-1 min-w-[44px] text-center border-r border-slate-200/60 font-semibold transition ${
+                        scheduleCategory === 'PETUGAS' ? 'cursor-pointer hover:bg-indigo-50' : ''
+                      } ${
+                        isSelectedDay && scheduleCategory === 'PETUGAS'
+                          ? 'bg-indigo-600 text-white font-black'
+                          : isCurrentDay
                           ? 'bg-indigo-100/90 text-indigo-900 font-black'
                           : isWeekend
                           ? 'bg-slate-200/70 text-slate-700'
                           : 'text-slate-600'
                       }`}
                     >
-                      <div className="text-[10px] opacity-80">{DAY_NAMES_ID[dayOfWeek]}</div>
+                      <div className="text-[10px] opacity-85">{DAY_NAMES_ID[dayOfWeek]}</div>
                       <div className="text-xs">{day}</div>
                     </th>
                   );
@@ -928,6 +1070,164 @@ export const ScheduleGrid: React.FC = () => {
                 ))
               )}
             </tbody>
+
+            {/* Unified Kebutuhan Per Shift vs Aktual inside the daily schedule grid (Visible to ALL users) */}
+            {scheduleCategory === 'PETUGAS' && (
+              <tfoot className="bg-slate-50 border-t-2 border-indigo-200 text-[10px]">
+                <tr className="bg-indigo-50/90 border-b border-indigo-200">
+                  <td
+                    className="sticky left-0 z-10 bg-indigo-50 px-2.5 py-1.5 border-r border-indigo-200 font-bold text-indigo-900"
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="flex items-center gap-1">
+                        <Layers className="w-3 h-3 text-indigo-600" />
+                        <span>Aktual / Kebutuhan</span>
+                      </span>
+                      {canEditReq ? (
+                        <span className="text-[9px] font-semibold text-indigo-700 bg-white px-1.5 py-0.5 rounded border border-indigo-200">
+                          Klik utk Edit
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-0.5 text-[9px] font-semibold text-slate-500 bg-white/80 px-1.5 py-0.5 rounded border border-slate-200">
+                          <Lock className="w-2.5 h-2.5" />
+                          <span>Lihat</span>
+                        </span>
+                      )}
+                    </div>
+                  </td>
+                  {daysArray.map(day => {
+                    const dateStr = getDateStr(day);
+                    const hasCustom = !!dailyShiftReqs[dateStr];
+                    return (
+                      <td
+                        key={`hdr-${day}`}
+                        onClick={() => {
+                          setSelectedQuotaDate(dateStr);
+                          if (canEditReq) openQuotaModal(dateStr);
+                        }}
+                        title={
+                          canEditReq
+                            ? `Klik untuk mengatur kuota shift tanggal ${dateStr}`
+                            : `Kuota shift tanggal ${dateStr}`
+                        }
+                        className={`px-0.5 py-1 text-center border-r border-indigo-100 font-bold text-[9px] text-indigo-700 ${
+                          canEditReq ? 'cursor-pointer hover:bg-indigo-100' : ''
+                        } ${dateStr === selectedQuotaDate ? 'bg-indigo-200/70' : ''}`}
+                      >
+                        {hasCustom ? '★' : `${day}`}
+                      </td>
+                    );
+                  })}
+                </tr>
+
+                {coreShifts.map(code => {
+                  const meta = shiftDefinitions[code];
+                  return (
+                    <tr key={`quota-${code}`} className="border-b border-slate-200/70">
+                      <td className="sticky left-0 z-10 bg-slate-50 px-2.5 py-1 border-r border-slate-200 font-bold text-slate-700">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span
+                            className="inline-flex items-center justify-center px-1.5 py-0.5 rounded font-extrabold text-[10px] border"
+                            style={{
+                              backgroundColor: meta?.hexBg || '#f1f5f9',
+                              color: meta?.hexText || '#334155',
+                              borderColor: meta?.hexBg ? `${meta.hexBg}99` : '#cbd5e1',
+                            }}
+                          >
+                            {code}
+                          </span>
+                          <span className="text-[10px] text-slate-500 font-medium truncate">
+                            {meta?.name || code}
+                          </span>
+                        </div>
+                      </td>
+                      {daysArray.map(day => {
+                        const dateStr = getDateStr(day);
+                        const req = storageService.getRequiredCountForDate(
+                          dateStr,
+                          code,
+                          dailyShiftReqs,
+                          shiftRequirements
+                        );
+                        const actual = getActualForDateShift(dateStr, code);
+                        const diff = actual - req;
+                        const cellTone =
+                          diff < 0
+                            ? 'bg-rose-50 text-rose-700 border-rose-200'
+                            : diff > 0
+                            ? 'bg-blue-50 text-blue-700 border-blue-200'
+                            : 'bg-emerald-50 text-emerald-700 border-emerald-200';
+                        const isSelected = dateStr === selectedQuotaDate;
+
+                        return (
+                          <td
+                            key={`q-${code}-${day}`}
+                            onClick={() => {
+                              setSelectedQuotaDate(dateStr);
+                              if (canEditReq) openQuotaModal(dateStr);
+                            }}
+                            title={
+                              canEditReq
+                                ? `${code} (${dateStr}): Aktual ${actual} / Butuh ${req}. Klik untuk ubah kuota.`
+                                : `${code} (${dateStr}): Aktual ${actual} / Butuh ${req}`
+                            }
+                            className={`p-0.5 text-center border-r border-slate-100 select-none ${
+                              canEditReq ? 'cursor-pointer hover:opacity-80' : 'cursor-default'
+                            } ${isSelected ? 'ring-1 ring-inset ring-indigo-500' : ''}`}
+                          >
+                            <div className={`py-0.5 px-0.5 rounded border font-bold text-[10px] leading-tight ${cellTone}`}>
+                              {actual}/{req}
+                            </div>
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  );
+                })}
+
+                {/* Total Aktual / Total Kebutuhan Row */}
+                <tr className="bg-slate-100/90 font-extrabold text-slate-800">
+                  <td className="sticky left-0 z-10 bg-slate-100 px-2.5 py-1.5 border-r border-slate-200">
+                    Total Harian (Aktual / Butuh)
+                  </td>
+                  {daysArray.map(day => {
+                    const dateStr = getDateStr(day);
+                    let totReq = 0;
+                    let totAct = 0;
+                    coreShifts.forEach(code => {
+                      totReq += storageService.getRequiredCountForDate(
+                        dateStr,
+                        code,
+                        dailyShiftReqs,
+                        shiftRequirements
+                      );
+                      totAct += getActualForDateShift(dateStr, code);
+                    });
+                    const tone =
+                      totAct < totReq
+                        ? 'text-rose-700'
+                        : totAct > totReq
+                        ? 'text-blue-700'
+                        : 'text-emerald-700';
+
+                    return (
+                      <td
+                        key={`tot-${day}`}
+                        onClick={() => {
+                          setSelectedQuotaDate(dateStr);
+                          if (canEditReq) openQuotaModal(dateStr);
+                        }}
+                        className={`px-0.5 py-1.5 text-center border-r border-slate-200 text-[10px] ${tone} ${
+                          canEditReq ? 'cursor-pointer hover:bg-indigo-50' : ''
+                        } ${dateStr === selectedQuotaDate ? 'bg-indigo-100/70' : ''}`}
+                      >
+                        {totAct}/{totReq}
+                      </td>
+                    );
+                  })}
+                </tr>
+              </tfoot>
+            )}
           </table>
         </div>
       </div>
@@ -1061,30 +1361,94 @@ export const ScheduleGrid: React.FC = () => {
         </div>
       )}
 
-      {/* Section 8: Kebutuhan Per Sift vs Aktual Table & Visual Comparison (Hanya untuk Petugas) */}
+      {/* Section 8: Detail Kebutuhan Per Sift vs Aktual (Visible to ALL users; Editable ONLY by Master, Koordinator, TL) */}
       {scheduleCategory === 'PETUGAS' && (
         <div className="bg-white p-5 rounded-2xl border border-slate-100 shadow-xs">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4 pb-3 border-b border-slate-100">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 mb-4 pb-3 border-b border-slate-100">
             <div>
               <h3 className="text-sm font-bold text-slate-800 flex items-center gap-2">
                 <Layers className="w-4 h-4 text-indigo-600" />
-                <span>Kebutuhan Per Sift vs Aktual ({todayDateStr})</span>
+                <span>Kebutuhan Per Sift vs Aktual ({selectedQuotaDate})</span>
               </h3>
               <p className="text-xs text-slate-500">
-                Evaluasi pemenuhan kuota personil shift harian (P1 s/d P5)
+                Terintegrasi dengan tabel jadwal harian di atas &bull; Klik tanggal di header jadwal untuk mengganti hari.
+                {canEditReq ? ' Klik sel Aktual/Kebutuhan di tabel untuk mengubah kuota per hari.' : ''}
               </p>
             </div>
 
-            {isAdmin && (
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-xl p-1">
+                <button
+                  type="button"
+                  onClick={() => handleShiftSelectedQuotaDate(-1)}
+                  className="p-1 rounded-lg hover:bg-white text-slate-600 transition"
+                  title="Hari sebelumnya"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <input
+                  type="date"
+                  value={selectedQuotaDate}
+                  onChange={e => {
+                    if (!e.target.value) return;
+                    setSelectedQuotaDate(e.target.value);
+                    const [yy, mm] = e.target.value.split('-').map(Number);
+                    if (yy && mm && (yy !== year || mm - 1 !== month)) {
+                      setCurrentDate(new Date(yy, mm - 1, 1));
+                    }
+                  }}
+                  className="bg-transparent text-xs font-bold text-slate-700 px-1 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleShiftSelectedQuotaDate(1)}
+                  className="p-1 rounded-lg hover:bg-white text-slate-600 transition"
+                  title="Hari berikutnya"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
               <button
                 type="button"
-                onClick={() => setIsRequirementModalOpen(true)}
-                className="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-bold flex items-center gap-1.5 transition"
+                onClick={() => {
+                  setSelectedQuotaDate(todayDateStr);
+                  const now = new Date();
+                  if (now.getMonth() !== month || now.getFullYear() !== year) {
+                    setCurrentDate(now);
+                  }
+                }}
+                className="px-2.5 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-100 text-xs font-bold transition"
               >
-                <SlidersHorizontal className="w-3.5 h-3.5 text-indigo-600" />
-                <span>Atur Kuota Kebutuhan</span>
+                Hari Ini
               </button>
-            )}
+
+              {canEditReq ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => openQuotaModal(selectedQuotaDate)}
+                    className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-2xs transition"
+                  >
+                    <Edit2 className="w-3.5 h-3.5" />
+                    <span>Atur Kuota Tanggal Ini</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsRequirementModalOpen(true)}
+                    className="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-bold flex items-center gap-1.5 transition"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5 text-indigo-600" />
+                    <span>Default Global</span>
+                  </button>
+                </>
+              ) : (
+                <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 border border-slate-200 text-slate-600 text-[11px] font-semibold">
+                  <Lock className="w-3 h-3" />
+                  <span>Hanya Lihat</span>
+                </span>
+              )}
+            </div>
           </div>
 
           <div className="overflow-x-auto">
@@ -1100,7 +1464,7 @@ export const ScheduleGrid: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {dailyShiftStats.map(item => {
+                {selectedDateShiftStats.map(item => {
                   let badgeClass = 'bg-emerald-100 text-emerald-800 border-emerald-300';
                   if (item.status === 'Kurang') badgeClass = 'bg-rose-100 text-rose-800 border-rose-300';
                   if (item.status === 'Lebih') badgeClass = 'bg-blue-100 text-blue-800 border-blue-300';
@@ -1111,10 +1475,22 @@ export const ScheduleGrid: React.FC = () => {
                     <tr key={item.code} className="hover:bg-slate-50/70 transition">
                       <td className="py-2.5 px-3 font-bold text-slate-800">
                         <div className="flex items-center gap-2">
-                          <span className="w-6 h-6 rounded bg-slate-100 flex items-center justify-center font-bold text-xs">
+                          <span
+                            className="w-6 h-6 rounded flex items-center justify-center font-bold text-xs border"
+                            style={{
+                              backgroundColor: shiftDefinitions[item.code]?.hexBg || '#f1f5f9',
+                              color: shiftDefinitions[item.code]?.hexText || '#334155',
+                              borderColor: shiftDefinitions[item.code]?.hexBg ? `${shiftDefinitions[item.code].hexBg}99` : '#e2e8f0',
+                            }}
+                          >
                             {item.code}
                           </span>
                           <span>{shiftDefinitions[item.code]?.name || item.code}</span>
+                          {item.hasOverride && (
+                            <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 font-bold">
+                              Khusus Tgl Ini
+                            </span>
+                          )}
                         </div>
                       </td>
                       <td className="py-2.5 px-3 text-center font-semibold text-slate-700">
@@ -1254,17 +1630,17 @@ export const ScheduleGrid: React.FC = () => {
         </div>
       </Modal>
 
-      {/* Modal: Atur Kebutuhan Sift */}
+      {/* Modal: Atur Kebutuhan Sift Default Global */}
       <Modal
-        isOpen={isRequirementModalOpen}
+        isOpen={isRequirementModalOpen && canEditReq}
         onClose={() => setIsRequirementModalOpen(false)}
-        title="Pengaturan Kebutuhan Personil Per Sift"
+        title="Default Global Kebutuhan Personil Per Sift"
         maxWidth="sm"
       >
         <div className="space-y-4 text-xs">
-          <p className="text-slate-500">
-            Tentukan jumlah minimum personil yang dibutuhkan untuk setiap shift operasional.
-          </p>
+          <div className="p-2.5 rounded-xl bg-indigo-50 border border-indigo-100 text-indigo-800 text-[11px] leading-snug">
+            Pengaturan ini berlaku sebagai <strong>Default Global</strong> untuk semua tanggal yang belum diatur secara khusus. Untuk mengatur tanggal tertentu saja, klik sel <strong>Aktual / Kebutuhan</strong> di bagian bawah tabel jadwal.
+          </div>
 
           <div className="space-y-2.5">
             {requirementsState.map((req, idx) => (
@@ -1275,11 +1651,11 @@ export const ScheduleGrid: React.FC = () => {
                 <input
                   type="number"
                   min={0}
-                  max={20}
+                  max={50}
                   value={req.requiredCount}
                   onChange={e => {
                     const next = [...requirementsState];
-                    next[idx].requiredCount = parseInt(e.target.value, 10) || 0;
+                    next[idx] = { ...next[idx], requiredCount: Math.max(0, parseInt(e.target.value, 10) || 0) };
                     setRequirementsState(next);
                   }}
                   className="w-20 px-2 py-1 bg-white border border-slate-200 rounded-lg text-center font-bold text-xs"
@@ -1302,11 +1678,99 @@ export const ScheduleGrid: React.FC = () => {
                 storageService.saveShiftRequirements(requirementsState);
                 setIsRequirementModalOpen(false);
                 refreshData();
-                addToast('Kebutuhan shift berhasil disimpan!', 'success');
+                addToast('Default global kebutuhan shift berhasil disimpan!', 'success');
               }}
               className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold shadow-sm"
             >
-              Simpan Kuota
+              Simpan Default Global
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Modal: Atur Kebutuhan Sift Per Tanggal (Khusus Master, Koordinator, TL) */}
+      <Modal
+        isOpen={Boolean(quotaModalDate) && canEditReq}
+        onClose={() => setQuotaModalDate(null)}
+        title={`Atur Kebutuhan Shift (${quotaModalDate || ''})`}
+        maxWidth="sm"
+      >
+        <div className="space-y-4 text-xs">
+          <p className="text-slate-600">
+            Tentukan jumlah kebutuhan personil per shift untuk tanggal <strong>{quotaModalDate}</strong>. Hanya dapat diubah oleh Master, Koordinator, dan Team Leader (TL).
+          </p>
+
+          <div className="space-y-2">
+            {coreShifts.map(code => {
+              const meta = shiftDefinitions[code];
+              const actual = quotaModalDate ? getActualForDateShift(quotaModalDate, code) : 0;
+              return (
+                <div
+                  key={`modal-q-${code}`}
+                  className="flex items-center justify-between p-2.5 bg-slate-50 rounded-xl border border-slate-100"
+                >
+                  <div className="flex items-center gap-2">
+                    <span
+                      className="px-2 py-0.5 rounded font-extrabold text-[11px] border"
+                      style={{
+                        backgroundColor: meta?.hexBg || '#f1f5f9',
+                        color: meta?.hexText || '#334155',
+                        borderColor: meta?.hexBg ? `${meta.hexBg}99` : '#cbd5e1',
+                      }}
+                    >
+                      {code}
+                    </span>
+                    <div>
+                      <div className="font-bold text-slate-800">{meta?.name || code}</div>
+                      <div className="text-[10px] text-slate-500">Aktual saat ini: {actual} orang</div>
+                    </div>
+                  </div>
+                  <input
+                    type="number"
+                    min={0}
+                    max={50}
+                    value={quotaModalCounts[code] ?? 0}
+                    onChange={e => {
+                      const val = Math.max(0, parseInt(e.target.value, 10) || 0);
+                      setQuotaModalCounts(prev => ({ ...prev, [code]: val }));
+                    }}
+                    className="w-20 px-2 py-1.5 bg-white border border-slate-200 rounded-lg text-center font-bold text-xs"
+                  />
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="pt-3 border-t border-slate-100 flex flex-col gap-2">
+            <button
+              type="button"
+              onClick={handleSaveQuotaSingleDate}
+              className="w-full py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold shadow-sm transition"
+            >
+              Simpan Tanggal Ini ({quotaModalDate})
+            </button>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={handleApplyQuotaToMonth}
+                className="py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl font-bold text-[11px] transition"
+              >
+                Terapkan ke Bulan Ini
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveQuotaAsGlobalDefault}
+                className="py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 rounded-xl font-bold text-[11px] transition"
+              >
+                Simpan Default Global
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setQuotaModalDate(null)}
+              className="w-full py-1.5 text-slate-500 hover:text-slate-800 font-medium"
+            >
+              Batal
             </button>
           </div>
         </div>

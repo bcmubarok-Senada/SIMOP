@@ -3,9 +3,9 @@ import {
   ApprovalRequest, SenadaAssignment, SenadaHistory, Question, Exam,
   ExamSubmission, NotificationItem, AuditLog, SystemSettings, RoleType,
   ClassroomMaterial, ClassroomDiscussion, ClassroomDiscussionReply, ShiftMeta,
-  UserUtilization, ScheduleChangeRecord
+  UserUtilization, ScheduleChangeRecord, DailyShiftRequirementsMap, SenadaCategoryMeta
 } from '../types';
-import { DEFAULT_TEAMS, DEFAULT_SHIFT_DEFINITIONS } from '../utils/constants';
+import { DEFAULT_TEAMS, DEFAULT_SHIFT_DEFINITIONS, DEFAULT_SENADA_CATEGORIES } from '../utils/constants';
 import { hashPassword } from '../utils/crypto';
 import { cloudSync } from './cloudSync';
 import { securityService } from './security';
@@ -17,9 +17,11 @@ const STORAGE_KEYS = {
   SCHEDULE_HISTORY: 'simop_schedule_history_v1',
   BASELINE_SCHEDULES: 'simop_baseline_schedules_v1',
   SHIFT_REQUIREMENTS: 'simop_shift_reqs_v1',
+  DAILY_SHIFT_REQUIREMENTS: 'simop_daily_shift_reqs_v1',
   SHIFTS: 'simop_shifts_v2',
   APPROVALS: 'simop_approvals_v1',
   SENADA: 'simop_senada_v1',
+  SENADA_CATEGORIES: 'simop_senada_categories_v1',
   SENADA_HISTORY: 'simop_senada_history_v1',
   QUESTIONS: 'simop_questions_v1',
   EXAMS: 'simop_exams_v1',
@@ -30,6 +32,7 @@ const STORAGE_KEYS = {
   CLASSROOM_MATERIALS: 'simop_classroom_materials_v1',
   CLASSROOM_DISCUSSIONS: 'simop_classroom_discussions_v1',
   USER_UTILIZATION: 'simop_user_utilization_v1',
+  PASSWORD_VAULT: 'simop_password_vault_v1',
   INITIALIZED: 'simop_init_complete_v1',
 };
 
@@ -552,6 +555,63 @@ export const storageService = {
   deleteUser: (id: string): void => {
     const users = storageService.getUsers().filter(u => u.id !== id);
     setStorage(STORAGE_KEYS.USERS, users);
+    storageService.removePasswordVaultEntry(id);
+  },
+
+  // Reset seluruh user (khusus MASTER) dengan tetap menjaga akun MASTER aktif agar tidak terkunci
+  resetAllUsers: (preserveUserId: string, clearRelatedData = false): number => {
+    const currentUsers = storageService.getUsers();
+    const removedCount = currentUsers.filter(
+      u => u.id !== preserveUserId && u.id !== 'usr-admin-230297' && u.npp !== '230297'
+    ).length;
+
+    const preserved = currentUsers.filter(
+      u => u.id === preserveUserId || u.id === 'usr-admin-230297' || u.npp === '230297'
+    );
+    const nextUsers = preserved.length > 0 ? preserved : [{ ...ADMIN_USER_CONFIG }];
+    setStorage(STORAGE_KEYS.USERS, nextUsers);
+
+    // Trim password vault to preserved accounts only
+    const vault = getStorage<Record<string, string>>(STORAGE_KEYS.PASSWORD_VAULT, {});
+    const nextVault: Record<string, string> = {};
+    nextUsers.forEach(u => {
+      if (vault[u.id]) nextVault[u.id] = vault[u.id];
+    });
+    setStorage(STORAGE_KEYS.PASSWORD_VAULT, nextVault);
+
+    if (clearRelatedData) {
+      setStorage(STORAGE_KEYS.SCHEDULES, []);
+      setStorage(STORAGE_KEYS.BASELINE_SCHEDULES, []);
+      setStorage(STORAGE_KEYS.SENADA, []);
+      setStorage(STORAGE_KEYS.SENADA_HISTORY, []);
+      setStorage(STORAGE_KEYS.APPROVALS, []);
+      setStorage(STORAGE_KEYS.SCHEDULE_HISTORY, []);
+    }
+
+    return removedCount;
+  },
+
+  // Master password reference vault (stored separately from public user profiles; UI strictly gated to MASTER)
+  getPasswordVault: (): Record<string, string> => {
+    return getStorage<Record<string, string>>(STORAGE_KEYS.PASSWORD_VAULT, {});
+  },
+  getPasswordVaultEntry: (userId: string): string | undefined => {
+    const vault = storageService.getPasswordVault();
+    return vault[userId];
+  },
+  setPasswordVaultEntry: (userId: string, passwordValue: string): void => {
+    const trimmed = passwordValue;
+    if (!trimmed) return;
+    const vault = storageService.getPasswordVault();
+    vault[userId] = trimmed;
+    setStorage(STORAGE_KEYS.PASSWORD_VAULT, vault);
+  },
+  removePasswordVaultEntry: (userId: string): void => {
+    const vault = storageService.getPasswordVault();
+    if (userId in vault) {
+      delete vault[userId];
+      setStorage(STORAGE_KEYS.PASSWORD_VAULT, vault);
+    }
   },
 
   // Top 5 Pemanfaatan Pengguna (Frekuensi Akses Web & Pemanfaatan Fitur Aplikasi)
@@ -919,9 +979,53 @@ export const storageService = {
   getBaselineSchedules: (): BaselineScheduleEntry[] => getStorage(STORAGE_KEYS.BASELINE_SCHEDULES, []),
   saveBaselineSchedules: (schedules: BaselineScheduleEntry[]): void => setStorage(STORAGE_KEYS.BASELINE_SCHEDULES, schedules),
 
-  // Shift requirements
-  getShiftRequirements: (): ShiftRequirement[] => getStorage(STORAGE_KEYS.SHIFT_REQUIREMENTS, []),
+  // Shift requirements (Global Default + Per-Date Override)
+  getShiftRequirements: (): ShiftRequirement[] => {
+    const list = getStorage<ShiftRequirement[]>(STORAGE_KEYS.SHIFT_REQUIREMENTS, []);
+    if (!list || list.length === 0) {
+      return [
+        { shiftCode: 'P1', requiredCount: 2 },
+        { shiftCode: 'P2', requiredCount: 2 },
+        { shiftCode: 'P3', requiredCount: 1 },
+        { shiftCode: 'P4', requiredCount: 1 },
+        { shiftCode: 'P5', requiredCount: 1 },
+      ];
+    }
+    return list;
+  },
   saveShiftRequirements: (reqs: ShiftRequirement[]): void => setStorage(STORAGE_KEYS.SHIFT_REQUIREMENTS, reqs),
+
+  getDailyShiftRequirements: (): DailyShiftRequirementsMap =>
+    getStorage<DailyShiftRequirementsMap>(STORAGE_KEYS.DAILY_SHIFT_REQUIREMENTS, {}),
+  saveDailyShiftRequirements: (map: DailyShiftRequirementsMap): void =>
+    setStorage(STORAGE_KEYS.DAILY_SHIFT_REQUIREMENTS, map),
+  setDailyShiftRequirementsForDate: (date: string, counts: Record<string, number>): void => {
+    const current = storageService.getDailyShiftRequirements();
+    current[date] = { ...(current[date] || {}), ...counts };
+    storageService.saveDailyShiftRequirements(current);
+  },
+  applyDailyShiftRequirementsToDates: (dates: string[], counts: Record<string, number>): void => {
+    const current = storageService.getDailyShiftRequirements();
+    dates.forEach(date => {
+      current[date] = { ...(current[date] || {}), ...counts };
+    });
+    storageService.saveDailyShiftRequirements(current);
+  },
+  getRequiredCountForDate: (
+    date: string,
+    shiftCode: string,
+    dailyMap?: DailyShiftRequirementsMap,
+    globalReqs?: ShiftRequirement[]
+  ): number => {
+    const dMap = dailyMap || storageService.getDailyShiftRequirements();
+    const override = dMap[date]?.[shiftCode];
+    if (typeof override === 'number' && !Number.isNaN(override)) {
+      return override;
+    }
+    const gReqs = globalReqs || storageService.getShiftRequirements();
+    const found = gReqs.find(r => r.shiftCode === shiftCode);
+    return found ? found.requiredCount : 1;
+  },
 
   // Approvals
   getApprovals: (): ApprovalRequest[] => getStorage(STORAGE_KEYS.APPROVALS, []),
@@ -937,11 +1041,69 @@ export const storageService = {
     const idx = list.findIndex(a => a.id === app.id);
     if (idx >= 0) {
       list[idx] = app;
-      setStorage(STORAGE_KEYS.APPROVALS, list);
+    } else {
+      list.unshift(app);
     }
+    setStorage(STORAGE_KEYS.APPROVALS, list);
   },
 
   // Senada
+  getSenadaCategories: (): SenadaCategoryMeta[] => {
+    const stored = getStorage<SenadaCategoryMeta[]>(STORAGE_KEYS.SENADA_CATEGORIES, []);
+    if (!stored || stored.length === 0) {
+      return DEFAULT_SENADA_CATEGORIES.map(c => ({ ...c }));
+    }
+    return stored;
+  },
+  saveSenadaCategories: (cats: SenadaCategoryMeta[]): void =>
+    setStorage(STORAGE_KEYS.SENADA_CATEGORIES, cats),
+  addSenadaCategory: (cat: SenadaCategoryMeta): { success: boolean; message?: string } => {
+    const code = cat.code.trim().toUpperCase();
+    if (!code) return { success: false, message: 'Kode kategori wajib diisi.' };
+    if (code.length > 8) return { success: false, message: 'Kode kategori maksimal 8 karakter.' };
+    if (!cat.name.trim()) return { success: false, message: 'Nama kategori wajib diisi.' };
+
+    const list = storageService.getSenadaCategories();
+    if (list.some(c => c.code.toUpperCase() === code)) {
+      return { success: false, message: `Kode kategori "${code}" sudah ada.` };
+    }
+    list.push({
+      code,
+      name: cat.name.trim(),
+      description: cat.description.trim(),
+      hexBg: cat.hexBg || '#e0e7ff',
+      hexText: cat.hexText || '#3730a3',
+      isSystemDefault: false,
+    });
+    storageService.saveSenadaCategories(list);
+    return { success: true };
+  },
+  updateSenadaCategory: (code: string, updates: Partial<SenadaCategoryMeta>): { success: boolean; message?: string } => {
+    const upper = code.trim().toUpperCase();
+    const list = storageService.getSenadaCategories();
+    const idx = list.findIndex(c => c.code.toUpperCase() === upper);
+    if (idx < 0) return { success: false, message: `Kategori "${upper}" tidak ditemukan.` };
+    list[idx] = {
+      ...list[idx],
+      ...updates,
+      code: upper,
+      name: updates.name !== undefined ? updates.name.trim() : list[idx].name,
+      description: updates.description !== undefined ? updates.description.trim() : list[idx].description,
+    };
+    storageService.saveSenadaCategories(list);
+    return { success: true };
+  },
+  deleteSenadaCategory: (code: string): { success: boolean; message?: string } => {
+    const upper = code.trim().toUpperCase();
+    const list = storageService.getSenadaCategories();
+    const target = list.find(c => c.code.toUpperCase() === upper);
+    if (!target) return { success: false, message: `Kategori "${upper}" tidak ditemukan.` };
+    if (target.isSystemDefault) {
+      return { success: false, message: 'Kategori standar bawaan sistem tidak dapat dihapus.' };
+    }
+    storageService.saveSenadaCategories(list.filter(c => c.code.toUpperCase() !== upper));
+    return { success: true };
+  },
   getSenadaAssignments: (): SenadaAssignment[] => getStorage(STORAGE_KEYS.SENADA, []),
   saveSenadaAssignments: (list: SenadaAssignment[]): void => setStorage(STORAGE_KEYS.SENADA, list),
   getSenadaHistory: (): SenadaHistory[] => getStorage(STORAGE_KEYS.SENADA_HISTORY, []),

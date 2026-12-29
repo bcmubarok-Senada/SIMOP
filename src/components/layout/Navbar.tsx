@@ -1,9 +1,11 @@
 import React, { useState, useRef } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { getRoleBadgeClass, isAdminRole, isTLRole } from '../../utils/constants';
+import { verifyPassword, hashPassword, generateSalt } from '../../utils/crypto';
+import { storageService } from '../../services/storage';
 import {
   Bell, LogOut, User as UserIcon, CheckCheck,
-  Menu, Camera, Trash2, Upload, Cloud, KeyRound, RefreshCw
+  Menu, Camera, Trash2, Upload, Cloud, KeyRound, RefreshCw, Eye, EyeOff, Lock
 } from 'lucide-react';
 import { Modal } from '../ui/Modal';
 import { SimopLogo } from '../ui/SimopLogo';
@@ -30,7 +32,76 @@ export const Navbar: React.FC<NavbarProps> = ({ onToggleSidebar }) => {
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [showAdminLoginModal, setShowAdminLoginModal] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [showChangePasswordForm, setShowChangePasswordForm] = useState(false);
+  const [oldPwd, setOldPwd] = useState('');
+  const [newPwd, setNewPwd] = useState('');
+  const [confirmPwd, setConfirmPwd] = useState('');
+  const [showPwdChars, setShowPwdChars] = useState(false);
+  const [pwdError, setPwdError] = useState('');
+  const [isSavingPwd, setIsSavingPwd] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const handleCloseProfileModal = () => {
+    setShowProfileModal(false);
+    setShowChangePasswordForm(false);
+    setOldPwd('');
+    setNewPwd('');
+    setConfirmPwd('');
+    setPwdError('');
+    setShowPwdChars(false);
+  };
+
+  const handleSelfChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser) return;
+    setPwdError('');
+
+    if (!oldPwd || !newPwd || !confirmPwd) {
+      setPwdError('Semua kolom password wajib diisi.');
+      return;
+    }
+    if (newPwd.trim().length < 6) {
+      setPwdError('Password baru minimal 6 karakter.');
+      return;
+    }
+    if (newPwd !== confirmPwd) {
+      setPwdError('Konfirmasi password baru tidak cocok.');
+      return;
+    }
+
+    setIsSavingPwd(true);
+    try {
+      const validOld = await verifyPassword(oldPwd.trim(), currentUser.salt, currentUser.passwordHash);
+      if (!validOld) {
+        setPwdError('Password lama yang Anda masukkan salah.');
+        return;
+      }
+
+      const newSalt = generateSalt();
+      const newHash = await hashPassword(newPwd.trim(), newSalt);
+      updateUserProfile({ salt: newSalt, passwordHash: newHash });
+      storageService.setPasswordVaultEntry(currentUser.id, newPwd.trim());
+
+      storageService.addAuditLog({
+        userId: currentUser.id,
+        userName: currentUser.name,
+        userRole: currentUser.role,
+        action: 'Ganti Password Mandiri',
+        module: 'Keamanan Akun',
+        notes: `${currentUser.name} (${currentUser.role}) memperbarui password akun sendiri.`,
+      });
+
+      setOldPwd('');
+      setNewPwd('');
+      setConfirmPwd('');
+      setShowChangePasswordForm(false);
+      addToast('Password akun Anda berhasil diperbarui!', 'success');
+    } catch {
+      setPwdError('Terjadi kesalahan saat memperbarui password.');
+    } finally {
+      setIsSavingPwd(false);
+    }
+  };
 
   const handleManualSync = async () => {
     if (isSyncing) return;
@@ -278,8 +349,8 @@ export const Navbar: React.FC<NavbarProps> = ({ onToggleSidebar }) => {
       {/* User Profile Details Modal */}
       <Modal
         isOpen={showProfileModal && !!currentUser}
-        onClose={() => setShowProfileModal(false)}
-        title="Profil Pengguna & Foto"
+        onClose={handleCloseProfileModal}
+        title="Profil Pengguna & Password"
         maxWidth="md"
       >
         {currentUser && (
@@ -382,10 +453,90 @@ export const Navbar: React.FC<NavbarProps> = ({ onToggleSidebar }) => {
             </div>
           </div>
 
+          {/* Self-service Ganti Password (untuk Koordinator, QA, TL, dan Master) */}
+          <div className="p-4 rounded-2xl bg-white border border-slate-200 space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-xs font-bold text-slate-800">
+                <Lock className="w-4 h-4 text-indigo-600" />
+                <span>Keamanan &amp; Ganti Password</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowChangePasswordForm(prev => !prev);
+                  setPwdError('');
+                }}
+                className="px-3 py-1.5 rounded-xl text-[11px] font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 transition"
+              >
+                {showChangePasswordForm ? 'Tutup Form' : 'Ganti Password'}
+              </button>
+            </div>
+
+            {showChangePasswordForm && (
+              <form onSubmit={handleSelfChangePassword} className="space-y-2.5 pt-2 border-t border-slate-100 text-xs">
+                {pwdError && (
+                  <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-medium">
+                    {pwdError}
+                  </div>
+                )}
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Password Lama *</label>
+                  <div className="relative">
+                    <input
+                      type={showPwdChars ? 'text' : 'password'}
+                      value={oldPwd}
+                      onChange={e => setOldPwd(e.target.value)}
+                      placeholder="Masukkan password saat ini"
+                      className="w-full px-3 py-2 pr-9 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPwdChars(prev => !prev)}
+                      className="absolute inset-y-0 right-0 pr-2.5 flex items-center text-slate-400 hover:text-slate-600"
+                    >
+                      {showPwdChars ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Password Baru *</label>
+                    <input
+                      type={showPwdChars ? 'text' : 'password'}
+                      value={newPwd}
+                      onChange={e => setNewPwd(e.target.value)}
+                      placeholder="Minimal 6 karakter"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Konfirmasi Password Baru *</label>
+                    <input
+                      type={showPwdChars ? 'text' : 'password'}
+                      value={confirmPwd}
+                      onChange={e => setConfirmPwd(e.target.value)}
+                      placeholder="Ulangi password baru"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                    />
+                  </div>
+                </div>
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="submit"
+                    disabled={isSavingPwd}
+                    className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-xs transition disabled:opacity-50"
+                  >
+                    {isSavingPwd ? 'Menyimpan...' : 'Simpan Password Baru'}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+
             <div className="pt-2 flex justify-end">
               <button
                 type="button"
-                onClick={() => setShowProfileModal(false)}
+                onClick={handleCloseProfileModal}
                 className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium rounded-xl text-xs transition"
               >
                 Tutup
