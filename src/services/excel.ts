@@ -24,6 +24,11 @@ export function exportSchedulesToExcel(
     dateHeaders.push(String(d));
   }
 
+  const scheduleMap = new Map<string, ScheduleEntry>();
+  schedules.forEach(s => {
+    scheduleMap.set(`${s.userId}__${s.date}`, s);
+  });
+
   const rows: any[] = [];
   users.forEach((user, index) => {
     const row: any = {
@@ -37,7 +42,7 @@ export function exportSchedulesToExcel(
 
     for (let d = 1; d <= daysInMonth; d++) {
       const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-      const sched = schedules.find(s => s.userId === user.id && s.date === dateStr);
+      const sched = scheduleMap.get(`${user.id}__${dateStr}`);
       row[`Tgl_${d}`] = sched ? sched.shiftCode : 'X';
     }
     rows.push(row);
@@ -100,7 +105,14 @@ export async function parseScheduleExcel(
 
   jsonData.forEach((row, idx) => {
     const rowNum = idx + 2; // +2 for 1-based and header
-    const npp = String(row['NPP'] || row['npp'] || '').trim();
+    // Normalize keys once per row (trim + lowercase) for flexible header matching
+    const normalizedRow: Record<string, any> = {};
+    Object.keys(row).forEach(k => {
+      normalizedRow[k.trim().toLowerCase()] = row[k];
+    });
+
+    const rawNpp = normalizedRow['npp'];
+    const npp = rawNpp !== undefined && rawNpp !== null ? String(rawNpp).trim() : '';
 
     if (!npp) {
       errors.push({ row: rowNum, npp: '-', message: 'Kolom NPP kosong' });
@@ -113,7 +125,15 @@ export async function parseScheduleExcel(
     }
 
     for (let d = 1; d <= daysInMonth; d++) {
-      const shiftVal = String(row[`Tgl_${d}`] || row[String(d)] || '').trim().toUpperCase();
+      const padD = String(d).padStart(2, '0');
+      const rawVal =
+        normalizedRow[`tgl_${d}`] ??
+        normalizedRow[`tgl_${padD}`] ??
+        normalizedRow[`tgl ${d}`] ??
+        normalizedRow[`tgl ${padD}`] ??
+        normalizedRow[String(d)] ??
+        normalizedRow[padD];
+      const shiftVal = rawVal !== undefined && rawVal !== null ? String(rawVal).trim().toUpperCase() : '';
       if (shiftVal) {
         if (!validShifts.has(shiftVal)) {
           errors.push({
@@ -168,6 +188,15 @@ export function exportSenadaMatrixToExcel(
   filename = 'Jadwal_Kategori_Senada.xlsx'
 ): void {
   const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const scheduleMap = new Map<string, ScheduleEntry>();
+  schedules.forEach(s => {
+    scheduleMap.set(`${s.userId}__${s.date}`, s);
+  });
+  const senadaMap = new Map<string, SenadaAssignment>();
+  assignments.forEach(a => {
+    senadaMap.set(`${a.userId}__${a.date}`, a);
+  });
+
   const rows: any[] = [];
 
   users.forEach((user, idx) => {
@@ -180,13 +209,13 @@ export function exportSenadaMatrixToExcel(
 
     for (let d = 1; d <= daysInMonth; d++) {
       const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-      const sched = schedules.find(s => s.userId === user.id && s.date === dateStr);
+      const sched = scheduleMap.get(`${user.id}__${dateStr}`);
       const shiftCode = sched ? sched.shiftCode : 'X';
       const isOff = ['X', 'C', 'I', 'S'].includes(shiftCode);
       if (isOff) {
         row[`Tgl_${d}`] = shiftCode === 'X' ? 'X (Libur)' : shiftCode;
       } else {
-        const senada = assignments.find(a => a.userId === user.id && a.date === dateStr);
+        const senada = senadaMap.get(`${user.id}__${dateStr}`);
         row[`Tgl_${d}`] = senada ? `${shiftCode} [${senada.category}]` : `${shiftCode} [Belum Plot]`;
       }
     }

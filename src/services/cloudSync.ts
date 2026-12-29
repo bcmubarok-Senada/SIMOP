@@ -185,12 +185,17 @@ class CloudSyncService {
         }
       });
 
-      // Re-sync saat tab/perangkat publik kembali aktif atau jaringan pulih
+      // Re-sync saat tab/perangkat publik kembali aktif atau jaringan pulih (throttled 30 detik)
       const handleWakeUp = () => {
         const now = Date.now();
-        if (now - this.lastFocusFetchMs < 4000) return;
+        if (now - this.lastFocusFetchMs < 30000) return;
         this.lastFocusFetchMs = now;
-        void this.fetchAndHydrateFromCloud();
+        if (!this.isListening) {
+          this.attachRealtimeListener();
+        }
+        if (!this.isConnectedToCloud) {
+          void this.fetchAndHydrateFromCloud();
+        }
       };
 
       document.addEventListener('visibilitychange', () => {
@@ -198,14 +203,11 @@ class CloudSyncService {
           handleWakeUp();
         }
       });
-      window.addEventListener('online', handleWakeUp);
-
-      // Periodic lightweight check for restrictive public proxies/networks
-      window.setInterval(() => {
-        if (document.visibilityState === 'visible' && navigator.onLine) {
-          void this.fetchAndHydrateFromCloud();
-        }
-      }, 20000);
+      window.addEventListener('online', () => {
+        this.lastFocusFetchMs = Date.now();
+        this.attachRealtimeListener();
+        void this.fetchAndHydrateFromCloud();
+      });
     }
 
     if (this.isListening) return;
@@ -269,7 +271,7 @@ class CloudSyncService {
         delete this.debounceTimers[key];
         await this.flushKeyWrite(key);
         resolve();
-      }, 60);
+      }, 250);
     });
   }
 

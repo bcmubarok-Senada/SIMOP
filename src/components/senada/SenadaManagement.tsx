@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { storageService } from '../../services/storage';
-import { SenadaAssignment, SenadaCategory, User } from '../../types';
+import { ScheduleEntry, SenadaAssignment, SenadaCategory, User } from '../../types';
 import {
   SENADA_CATEGORIES, isAdminRole, MONTH_NAMES_ID, DAY_NAMES_ID
 } from '../../utils/constants';
@@ -76,6 +76,19 @@ export const SenadaManagement: React.FC = () => {
     setAssignments(storageService.getSenadaAssignments());
   }, [dataVersion]);
 
+  // O(1) lookup maps for fast matrix rendering, tallies, and stats
+  const scheduleMap = useMemo(() => {
+    const map = new Map<string, ScheduleEntry>();
+    schedules.forEach(s => map.set(`${s.userId}__${s.date}`, s));
+    return map;
+  }, [schedules]);
+
+  const senadaMap = useMemo(() => {
+    const map = new Map<string, SenadaAssignment>();
+    assignments.forEach(a => map.set(`${a.userId}__${a.date}`, a));
+    return map;
+  }, [assignments]);
+
   const reloadData = () => {
     setAssignments(storageService.getSenadaAssignments());
     refreshData();
@@ -118,7 +131,7 @@ export const SenadaManagement: React.FC = () => {
     });
   }, [allUsers, selectedTeamFilter, searchEmployee]);
 
-  // Monthly stats for Kategori Senada
+  // Monthly stats for Kategori Senada (O(1) Map lookups)
   const monthlyStats = useMemo(() => {
     let pmTotal = 0;
     let ipTotal = 0;
@@ -129,12 +142,13 @@ export const SenadaManagement: React.FC = () => {
     daysArray.forEach(d => {
       const dateStr = getDateStr(d);
       allUsers.forEach(u => {
-        const sched = schedules.find(s => s.userId === u.id && s.date === dateStr);
+        const key = `${u.id}__${dateStr}`;
+        const sched = scheduleMap.get(key);
         const shiftCode = sched ? sched.shiftCode : 'X';
         const isOff = ['X', 'C', 'I', 'S'].includes(shiftCode);
         if (!isOff) {
           totalWorkingSlots++;
-          const senada = assignments.find(a => a.userId === u.id && a.date === dateStr);
+          const senada = senadaMap.get(key);
           if (senada) {
             totalAssigned++;
             if (senada.category === 'PM') pmTotal++;
@@ -156,9 +170,9 @@ export const SenadaManagement: React.FC = () => {
       unassignedSlots: totalWorkingSlots - totalAssigned,
       coveragePct,
     };
-  }, [daysArray, allUsers, schedules, assignments, year, month]);
+  }, [daysArray, allUsers, scheduleMap, senadaMap, year, month]);
 
-  // Daily tallies for each day in the month
+  // Daily tallies for each day in the month (O(1) Map lookups)
   const dailyTallies = useMemo(() => {
     const map: Record<number, { pm: number; ip: number; im: number; unassigned: number; totalWorking: number }> = {};
     daysArray.forEach(day => {
@@ -169,12 +183,13 @@ export const SenadaManagement: React.FC = () => {
       let totalWorking = 0;
 
       allUsers.forEach(u => {
-        const sched = schedules.find(s => s.userId === u.id && s.date === dateStr);
+        const key = `${u.id}__${dateStr}`;
+        const sched = scheduleMap.get(key);
         const shiftCode = sched ? sched.shiftCode : 'X';
         const isOff = ['X', 'C', 'I', 'S'].includes(shiftCode);
         if (!isOff) {
           totalWorking++;
-          const senada = assignments.find(a => a.userId === u.id && a.date === dateStr);
+          const senada = senadaMap.get(key);
           if (senada?.category === 'PM') pm++;
           else if (senada?.category === 'IP') ip++;
           else if (senada?.category === 'IM') im++;
@@ -190,12 +205,13 @@ export const SenadaManagement: React.FC = () => {
       };
     });
     return map;
-  }, [daysArray, allUsers, schedules, assignments, year, month]);
+  }, [daysArray, allUsers, scheduleMap, senadaMap, year, month]);
 
   // Click handler on matrix cell
   const handleCellClick = (user: User, day: number) => {
     const dateStr = getDateStr(day);
-    const sched = schedules.find(s => s.userId === user.id && s.date === dateStr);
+    const key = `${user.id}__${dateStr}`;
+    const sched = scheduleMap.get(key);
     const shiftCode = sched ? sched.shiftCode : 'X';
     const isOff = ['X', 'C', 'I', 'S'].includes(shiftCode);
 
@@ -210,7 +226,7 @@ export const SenadaManagement: React.FC = () => {
       return;
     }
 
-    const senada = assignments.find(a => a.userId === user.id && a.date === dateStr);
+    const senada = senadaMap.get(key);
     setCellEditModal({
       user,
       date: dateStr,
@@ -220,11 +236,15 @@ export const SenadaManagement: React.FC = () => {
     });
   };
 
-  // Set individual cell category
-  const handleSaveCellCategory = (category: SenadaCategory | 'REMOVE') => {
-    if (!cellEditModal || !currentUser) return;
-    const { user, date, shiftCode } = cellEditModal;
-
+  // Direct helper for setting category on any user/date cell
+  const applyCategoryDirectly = (
+    user: User,
+    date: string,
+    shiftCode: string,
+    category: SenadaCategory | 'REMOVE',
+    dayLabel?: number
+  ) => {
+    if (!currentUser) return;
     const currentList = storageService.getSenadaAssignments();
     const existingIdx = currentList.findIndex(a => a.userId === user.id && a.date === date);
 
@@ -243,10 +263,14 @@ export const SenadaManagement: React.FC = () => {
         addToast(`Plotting kategori ${user.name} berhasil dihapus.`, 'info');
       }
     } else {
+      const nowIso = new Date().toISOString();
       if (existingIdx >= 0) {
-        currentList[existingIdx].category = category;
-        currentList[existingIdx].shiftCode = shiftCode;
-        currentList[existingIdx].updatedAt = new Date().toISOString();
+        currentList[existingIdx] = {
+          ...currentList[existingIdx],
+          category,
+          shiftCode,
+          updatedAt: nowIso,
+        };
       } else {
         currentList.push({
           id: `sen-${user.id}-${date}`,
@@ -257,8 +281,8 @@ export const SenadaManagement: React.FC = () => {
           date,
           shiftCode,
           category,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
+          createdAt: nowIso,
+          updatedAt: nowIso,
         });
       }
       storageService.saveSenadaAssignments(currentList);
@@ -271,19 +295,32 @@ export const SenadaManagement: React.FC = () => {
         module: 'Kategori Senada',
         notes: `Kategori ${user.name} pada ${date} (Shift ${shiftCode}) diatur ke ${category}.`,
       });
-      addToast(`Kategori ${user.name} tgl ${cellEditModal.dayNumber} diatur ke ${category}!`, 'success');
+      const label = dayLabel ?? parseInt(date.split('-')[2], 10);
+      addToast(`Kategori ${user.name} tgl ${label} diatur ke ${category}!`, 'success');
     }
 
     setCellEditModal(null);
     reloadData();
   };
 
-  // Auto-Distribute Categories proportionally for a selected date
+  // Set individual cell category from modal
+  const handleSaveCellCategory = (category: SenadaCategory | 'REMOVE') => {
+    if (!cellEditModal) return;
+    applyCategoryDirectly(
+      cellEditModal.user,
+      cellEditModal.date,
+      cellEditModal.shiftCode,
+      category,
+      cellEditModal.dayNumber
+    );
+  };
+
+  // Auto-Distribute Categories proportionally for a selected date (O(N) with Map)
   const handleAutoDistribute = (targetDate: string) => {
     if (!isAdmin || !currentUser) return;
 
     const workingOfficers = allUsers.filter(user => {
-      const s = schedules.find(sc => sc.userId === user.id && sc.date === targetDate);
+      const s = scheduleMap.get(`${user.id}__${targetDate}`);
       const code = s ? s.shiftCode : 'X';
       return !['X', 'C', 'I', 'S'].includes(code);
     });
@@ -293,21 +330,29 @@ export const SenadaManagement: React.FC = () => {
       return;
     }
 
-    // Proportional standard distribution: ~45% PM, ~30% IP, ~25% IM
+    const nowIso = new Date().toISOString();
     const currentList = storageService.getSenadaAssignments();
+    const indexMap = new Map<string, number>();
+    currentList.forEach((a, idx) => indexMap.set(`${a.userId}__${a.date}`, idx));
+
     const categoriesPattern: SenadaCategory[] = ['PM', 'IP', 'IM', 'PM', 'IP', 'PM', 'IM', 'PM'];
 
     workingOfficers.forEach((user, idx) => {
-      const sched = schedules.find(s => s.userId === user.id && s.date === targetDate);
+      const key = `${user.id}__${targetDate}`;
+      const sched = scheduleMap.get(key);
       const shiftCode = sched ? sched.shiftCode : 'P1';
       const assignedCat = categoriesPattern[idx % categoriesPattern.length];
 
-      const existingIdx = currentList.findIndex(a => a.userId === user.id && a.date === targetDate);
-      if (existingIdx >= 0) {
-        currentList[existingIdx].category = assignedCat;
-        currentList[existingIdx].shiftCode = shiftCode;
-        currentList[existingIdx].updatedAt = new Date().toISOString();
+      const existingIdx = indexMap.get(key);
+      if (existingIdx !== undefined) {
+        currentList[existingIdx] = {
+          ...currentList[existingIdx],
+          category: assignedCat,
+          shiftCode,
+          updatedAt: nowIso,
+        };
       } else {
+        indexMap.set(key, currentList.length);
         currentList.push({
           id: `sen-${user.id}-${targetDate}`,
           userId: user.id,
@@ -317,8 +362,8 @@ export const SenadaManagement: React.FC = () => {
           date: targetDate,
           shiftCode,
           category: assignedCat,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
+          createdAt: nowIso,
+          updatedAt: nowIso,
         });
       }
     });
@@ -337,14 +382,14 @@ export const SenadaManagement: React.FC = () => {
     addToast(`Berhasil mendistribusikan kategori untuk ${workingOfficers.length} petugas aktif pada tanggal ${targetDate}!`, 'success');
   };
 
-  // Bulk assign per team
+  // Bulk assign per team (O(N) with Map)
   const handleBulkAssign = () => {
     if (!isAdmin || !currentUser) return;
 
     const workingOfficers = allUsers.filter(user => {
       const matchTeam = bulkTeamId === 'ALL' || user.teamId === bulkTeamId;
       if (!matchTeam) return false;
-      const s = schedules.find(sc => sc.userId === user.id && sc.date === bulkDate);
+      const s = scheduleMap.get(`${user.id}__${bulkDate}`);
       const code = s ? s.shiftCode : 'X';
       return !['X', 'C', 'I', 'S'].includes(code);
     });
@@ -354,18 +399,26 @@ export const SenadaManagement: React.FC = () => {
       return;
     }
 
+    const nowIso = new Date().toISOString();
     const currentList = storageService.getSenadaAssignments();
+    const indexMap = new Map<string, number>();
+    currentList.forEach((a, idx) => indexMap.set(`${a.userId}__${a.date}`, idx));
 
     workingOfficers.forEach(w => {
-      const sched = schedules.find(s => s.userId === w.id && s.date === bulkDate);
+      const key = `${w.id}__${bulkDate}`;
+      const sched = scheduleMap.get(key);
       const shiftCode = sched ? sched.shiftCode : 'P1';
 
-      const existingIdx = currentList.findIndex(a => a.userId === w.id && a.date === bulkDate);
-      if (existingIdx >= 0) {
-        currentList[existingIdx].category = bulkTargetCategory;
-        currentList[existingIdx].shiftCode = shiftCode;
-        currentList[existingIdx].updatedAt = new Date().toISOString();
+      const existingIdx = indexMap.get(key);
+      if (existingIdx !== undefined) {
+        currentList[existingIdx] = {
+          ...currentList[existingIdx],
+          category: bulkTargetCategory,
+          shiftCode,
+          updatedAt: nowIso,
+        };
       } else {
+        indexMap.set(key, currentList.length);
         currentList.push({
           id: `sen-${w.id}-${bulkDate}`,
           userId: w.id,
@@ -375,8 +428,8 @@ export const SenadaManagement: React.FC = () => {
           date: bulkDate,
           shiftCode,
           category: bulkTargetCategory,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
+          createdAt: nowIso,
+          updatedAt: nowIso,
         });
       }
     });
@@ -397,28 +450,36 @@ export const SenadaManagement: React.FC = () => {
     addToast(`Berhasil memplotkan ${workingOfficers.length} petugas ke ${bulkTargetCategory}!`, 'success');
   };
 
-  // Import from Excel
+  // Import from Excel (O(N) with Map)
   const handleImportExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
     setIsImporting(true);
     try {
+      await new Promise(resolve => setTimeout(resolve, 0));
       const result = await parseSenadaExcel(file, allUsers);
       if (result.assignments.length === 0) {
         addToast('Tidak ada data penugasan Senada yang valid di file Excel.', 'error');
         return;
       }
 
+      const nowIso = new Date().toISOString();
       const currentList = storageService.getSenadaAssignments();
+      const indexMap = new Map<string, number>();
+      currentList.forEach((a, idx) => indexMap.set(`${a.userId}__${a.date}`, idx));
+
       result.assignments.forEach((newItem: SenadaAssignment) => {
-        const existingIdx = currentList.findIndex(
-          a => a.userId === newItem.userId && a.date === newItem.date
-        );
-        if (existingIdx >= 0) {
-          currentList[existingIdx].category = newItem.category;
-          currentList[existingIdx].updatedAt = new Date().toISOString();
+        const key = `${newItem.userId}__${newItem.date}`;
+        const existingIdx = indexMap.get(key);
+        if (existingIdx !== undefined) {
+          currentList[existingIdx] = {
+            ...currentList[existingIdx],
+            category: newItem.category,
+            updatedAt: nowIso,
+          };
         } else {
+          indexMap.set(key, currentList.length);
           currentList.push(newItem);
         }
       });
@@ -459,13 +520,14 @@ export const SenadaManagement: React.FC = () => {
     addToast('File matriks jadwal Kategori Senada berhasil diunduh.', 'success');
   };
 
-  // Active working officers for selected daily date (for Daily View)
+  // Active working officers for selected daily date (for Daily View, O(1) Map lookup)
   const workingOfficersDaily = useMemo(() => {
     return displayOfficers.map(user => {
-      const schedule = schedules.find(s => s.userId === user.id && s.date === selectedDailyDate);
+      const key = `${user.id}__${selectedDailyDate}`;
+      const schedule = scheduleMap.get(key);
       const shiftCode = schedule ? schedule.shiftCode : 'X';
       const isOffOrLeave = ['X', 'C', 'I', 'S'].includes(shiftCode);
-      const senadaItem = assignments.find(a => a.userId === user.id && a.date === selectedDailyDate);
+      const senadaItem = senadaMap.get(key);
 
       return {
         user,
@@ -474,7 +536,7 @@ export const SenadaManagement: React.FC = () => {
         senadaCategory: senadaItem ? senadaItem.category : null,
       };
     });
-  }, [displayOfficers, schedules, assignments, selectedDailyDate]);
+  }, [displayOfficers, scheduleMap, senadaMap, selectedDailyDate]);
 
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
@@ -822,10 +884,11 @@ export const SenadaManagement: React.FC = () => {
                       {/* Day Cells 1..daysInMonth */}
                       {daysArray.map(day => {
                         const dateStr = getDateStr(day);
-                        const sched = schedules.find(s => s.userId === user.id && s.date === dateStr);
+                        const key = `${user.id}__${dateStr}`;
+                        const sched = scheduleMap.get(key);
                         const shiftCode = sched ? sched.shiftCode : 'X';
                         const isOffOrLeave = ['X', 'C', 'I', 'S'].includes(shiftCode);
-                        const senada = assignments.find(a => a.userId === user.id && a.date === dateStr);
+                        const senada = senadaMap.get(key);
                         const category = senada?.category;
 
                         return (
@@ -1014,14 +1077,13 @@ export const SenadaManagement: React.FC = () => {
                                 key={cat}
                                 type="button"
                                 onClick={() => {
-                                  setCellEditModal({
-                                    user: item.user,
-                                    date: selectedDailyDate,
-                                    dayNumber: parseInt(selectedDailyDate.split('-')[2], 10),
-                                    shiftCode: item.shiftCode,
-                                    currentCategory: item.senadaCategory,
-                                  });
-                                  handleSaveCellCategory(cat);
+                                  applyCategoryDirectly(
+                                    item.user,
+                                    selectedDailyDate,
+                                    item.shiftCode,
+                                    cat,
+                                    parseInt(selectedDailyDate.split('-')[2], 10)
+                                  );
                                 }}
                                 className={`px-2 py-1 rounded text-xs font-bold transition border ${
                                   item.senadaCategory === cat

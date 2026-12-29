@@ -26,6 +26,11 @@ export const securityService = {
   sanitizeInput: (input: string): string => {
     if (typeof input !== 'string') return '';
     const trimmed = input.trim();
+    if (!trimmed) return '';
+    // Fast path: safe strings without <, >, =, or : cannot contain HTML tags, javascript:/data: URIs, or inline event handlers
+    if (!/[<>=:]/.test(trimmed)) {
+      return trimmed;
+    }
     // Preserve safe base64 attachments (avatars, PDF, PPT) while blocking dangerous data URIs
     const isSafeDataUri = /^data:(image\/(png|jpeg|jpg|webp|gif)|application\/(pdf|vnd\.ms-powerpoint|vnd\.openxmlformats-officedocument\.presentationml\.presentation));base64,[A-Za-z0-9+/=]+$/i.test(trimmed);
     if (isSafeDataUri) {

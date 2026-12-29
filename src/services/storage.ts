@@ -65,23 +65,39 @@ function setStorage<T>(key: string, value: T): void {
   }
 }
 
+const MAX_SCHEDULE_HISTORY = 200;
+const MAX_NOTIFICATIONS = 100;
+
 export async function initializeDatabase(): Promise<void> {
-  // 1. Cloud-First Hydration: Cek dan unduh seluruh data dari Cloud Firestore jika ada
+  const isInitialized = !!localStorage.getItem(STORAGE_KEYS.INITIALIZED);
+
+  // Fast-path: Jika cache lokal sudah ada, tampilkan aplikasi seketika (tanpa layar loading)
+  // lalu sinkronkan data terbaru dari Cloud Firestore di latar belakang.
+  if (isInitialized) {
+    cloudSync.attachRealtimeListener();
+    void cloudSync.fetchAndHydrateFromCloud().catch(err => {
+      console.warn('[SIMOP Database] Background cloud sync tertunda:', err);
+    });
+    return;
+  }
+
+  // 1. Cold-start Cloud-First Hydration: Cek dan unduh seluruh data dari Cloud Firestore jika ada
   const cloudStatus = await cloudSync.fetchAndHydrateFromCloud();
   if (cloudStatus === 'hydrated') {
     localStorage.setItem(STORAGE_KEYS.INITIALIZED, 'true');
     console.log('[SIMOP Database] Berhasil sinkronisasi langsung dari Cloud Firestore.');
+    cloudSync.attachRealtimeListener();
     return;
   }
 
   // Jika koneksi cloud gagal sementara, jangan pernah menimpa database cloud dengan seed lokal
   if (cloudStatus === 'error') {
     console.warn('[SIMOP Database] Koneksi cloud tertunda, menggunakan cache lokal dan tetap menunggu sinkronisasi.');
+    cloudSync.attachRealtimeListener();
     return;
   }
 
   // 2. Hanya jika Cloud Firestore benar-benar kosong (pertama kali inisialisasi)
-  const isInitialized = !!localStorage.getItem(STORAGE_KEYS.INITIALIZED);
   if (!isInitialized) {
 
   // Default Admin User configuration (NPP: 230297, Password: maliksenada2026)
@@ -663,7 +679,15 @@ export const storageService = {
   saveSchedules: (schedules: ScheduleEntry[]): void => setStorage(STORAGE_KEYS.SCHEDULES, schedules),
   
   // Riwayat Perubahan Jadwal Dinas
-  getScheduleHistory: (): ScheduleChangeRecord[] => getStorage(STORAGE_KEYS.SCHEDULE_HISTORY, []),
+  getScheduleHistory: (): ScheduleChangeRecord[] => {
+    const list = getStorage<ScheduleChangeRecord[]>(STORAGE_KEYS.SCHEDULE_HISTORY, []);
+    if (list.length > MAX_SCHEDULE_HISTORY) {
+      const trimmed = list.slice(0, MAX_SCHEDULE_HISTORY);
+      setLocalOnly(STORAGE_KEYS.SCHEDULE_HISTORY, trimmed);
+      return trimmed;
+    }
+    return list;
+  },
   addScheduleHistory: (record: Omit<ScheduleChangeRecord, 'id' | 'timestamp'>): void => {
     const list = storageService.getScheduleHistory();
     const newRecord: ScheduleChangeRecord = {
@@ -672,7 +696,7 @@ export const storageService = {
       timestamp: new Date().toISOString(),
     };
     list.unshift(newRecord);
-    setStorage(STORAGE_KEYS.SCHEDULE_HISTORY, list.slice(0, 300));
+    setStorage(STORAGE_KEYS.SCHEDULE_HISTORY, list.slice(0, MAX_SCHEDULE_HISTORY));
   },
 
   updateScheduleCell: (
@@ -735,6 +759,160 @@ export const storageService = {
       type: 'SCHEDULE',
       read: false,
     });
+  },
+
+  batchUpdateSchedules: (
+    updates: Array<{ userId: string; date: string; shiftCode: string; scheduleType: 'PETUGAS' | 'TL' | 'QA' }>,
+    updaterId: string,
+    meta: {
+      type: 'EDIT_ADMIN' | 'BULK_ADMIN';
+      title: string;
+      message: string;
+      notes: string;
+      syncSenada?: boolean;
+    }
+  ): { changedCount: number } => {
+    if (!updates || updates.length === 0) {
+      return { changedCount: 0 };
+    }
+
+    const nowIso = new Date().toISOString();
+    const schedules = storageService.getSchedules();
+    const users = storageService.getUsers();
+    const userMap = new Map<string, User>();
+    users.forEach(u => userMap.set(u.id, u));
+
+    const schedIndexMap = new Map<string, number>();
+    schedules.forEach((s, idx) => {
+      schedIndexMap.set(`${s.userId}__${s.date}`, idx);
+    });
+
+    const syncSenada = !!meta.syncSenada;
+    const senadaList = syncSenada ? storageService.getSenadaAssignments() : [];
+    const senadaIndexMap = new Map<string, number>();
+    if (syncSenada) {
+      senadaList.forEach((a, idx) => {
+        senadaIndexMap.set(`${a.userId}__${a.date}`, idx);
+      });
+    }
+
+    const offCodes = new Set(['X', 'C', 'I', 'S']);
+    const removedSenadaKeys = new Set<string>();
+    let changedCount = 0;
+    let senadaModified = false;
+
+    for (let i = 0; i < updates.length; i++) {
+      const upd = updates[i];
+      const key = `${upd.userId}__${upd.date}`;
+      const user = userMap.get(upd.userId);
+      const existingIdx = schedIndexMap.get(key);
+
+      if (existingIdx !== undefined) {
+        if (schedules[existingIdx].shiftCode !== upd.shiftCode) {
+          schedules[existingIdx] = {
+            ...schedules[existingIdx],
+            shiftCode: upd.shiftCode,
+            updatedBy: updaterId,
+            updatedAt: nowIso,
+          };
+          changedCount++;
+        }
+      } else {
+        const newIdx = schedules.length;
+        schedules.push({
+          id: `sch-${upd.userId}-${upd.date}`,
+          userId: upd.userId,
+          teamId: user?.teamId || 'team-1',
+          date: upd.date,
+          shiftCode: upd.shiftCode,
+          scheduleType: upd.scheduleType,
+          createdBy: updaterId,
+          updatedBy: updaterId,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+        schedIndexMap.set(key, newIdx);
+        changedCount++;
+      }
+
+      if (syncSenada && user && user.role === 'PETUGAS') {
+        const sIdx = senadaIndexMap.get(key);
+        if (offCodes.has(upd.shiftCode)) {
+          if (sIdx !== undefined) {
+            removedSenadaKeys.add(key);
+            senadaModified = true;
+          }
+        } else {
+          removedSenadaKeys.delete(key);
+          if (sIdx !== undefined) {
+            if (senadaList[sIdx].shiftCode !== upd.shiftCode) {
+              senadaList[sIdx] = {
+                ...senadaList[sIdx],
+                shiftCode: upd.shiftCode,
+                updatedAt: nowIso,
+              };
+              senadaModified = true;
+            }
+          } else {
+            const newSIdx = senadaList.length;
+            senadaList.push({
+              id: `sen-${user.id}-${upd.date}`,
+              userId: user.id,
+              npp: user.npp,
+              userName: user.name,
+              teamId: user.teamId,
+              date: upd.date,
+              shiftCode: upd.shiftCode,
+              category: 'PM',
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            });
+            senadaIndexMap.set(key, newSIdx);
+            senadaModified = true;
+          }
+        }
+      }
+    }
+
+    if (changedCount > 0) {
+      setStorage(STORAGE_KEYS.SCHEDULES, schedules);
+    }
+
+    if (syncSenada && senadaModified) {
+      const finalSenada =
+        removedSenadaKeys.size > 0
+          ? senadaList.filter(a => !removedSenadaKeys.has(`${a.userId}__${a.date}`))
+          : senadaList;
+      setStorage(STORAGE_KEYS.SENADA, finalSenada);
+    }
+
+    if (changedCount > 0) {
+      const updaterUser = userMap.get(updaterId);
+      const firstUpd = updates[0];
+      const countText = String(changedCount);
+      storageService.addScheduleHistory({
+        userId: updaterId,
+        userName: `Batch (${changedCount} Perubahan)`,
+        userNpp: '-',
+        date: firstUpd.date,
+        oldShift: 'BATCH',
+        newShift: `${changedCount} sel`,
+        type: meta.type,
+        changedBy: updaterId,
+        changedByName: updaterUser?.name || 'Administrator',
+        notes: meta.notes.replace(/\{count\}/g, countText),
+      });
+
+      storageService.addNotification({
+        targetRole: 'ALL',
+        title: meta.title,
+        message: meta.message.replace(/\{count\}/g, countText),
+        type: 'SCHEDULE',
+        read: false,
+      });
+    }
+
+    return { changedCount };
   },
 
   // Baseline Schedules (JADWAL AWAL)
@@ -835,8 +1013,18 @@ export const storageService = {
   },
 
   // Notifications
-  getNotifications: (): NotificationItem[] => getStorage(STORAGE_KEYS.NOTIFICATIONS, []),
-  saveNotifications: (items: NotificationItem[]): void => setStorage(STORAGE_KEYS.NOTIFICATIONS, items),
+  getNotifications: (): NotificationItem[] => {
+    const list = getStorage<NotificationItem[]>(STORAGE_KEYS.NOTIFICATIONS, []);
+    if (list.length > MAX_NOTIFICATIONS) {
+      const trimmed = list.slice(0, MAX_NOTIFICATIONS);
+      setLocalOnly(STORAGE_KEYS.NOTIFICATIONS, trimmed);
+      return trimmed;
+    }
+    return list;
+  },
+  saveNotifications: (items: NotificationItem[]): void => {
+    setStorage(STORAGE_KEYS.NOTIFICATIONS, items.slice(0, MAX_NOTIFICATIONS));
+  },
   addNotification: (item: Partial<NotificationItem> & { title: string; message: string; type: NotificationItem['type'] }): void => {
     const list = storageService.getNotifications();
     const newItem: NotificationItem = {
@@ -853,7 +1041,7 @@ export const storageService = {
       createdAt: item.createdAt || new Date().toISOString(),
     };
     list.unshift(newItem);
-    setStorage(STORAGE_KEYS.NOTIFICATIONS, list);
+    setStorage(STORAGE_KEYS.NOTIFICATIONS, list.slice(0, MAX_NOTIFICATIONS));
   },
 
   // Audit Logs

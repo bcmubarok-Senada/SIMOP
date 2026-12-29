@@ -4,10 +4,13 @@ import { storageService } from '../../services/storage';
 import {
   Users, UserCheck, Calendar, Clock, CheckCircle2,
   AlertTriangle, GraduationCap, ArrowUpRight, TrendingUp,
-  Layers, Award, FileSpreadsheet, Printer, Edit3, ChevronLeft, ChevronRight, Check, History
+  Layers, Award, FileSpreadsheet, Printer, Edit3, ChevronLeft, ChevronRight, Check, History,
+  Plus, Edit2, Palette
 } from 'lucide-react';
 import { Modal } from '../ui/Modal';
 import { SHIFT_DEFINITIONS, SENADA_CATEGORIES } from '../../utils/constants';
+import { ScheduleEntry, ShiftMeta } from '../../types';
+import { ShiftReferenceModal } from '../settings/ShiftReferenceModal';
 
 export const AdminDashboard: React.FC = () => {
   const { setCurrentRoute, currentUser, addToast, refreshData, dataVersion } = useAuth();
@@ -19,6 +22,11 @@ export const AdminDashboard: React.FC = () => {
     currentShift: string;
   } | null>(null);
   const [selectedShiftForEdit, setSelectedShiftForEdit] = useState<string>('P1');
+  const [shiftModalState, setShiftModalState] = useState<{
+    isOpen: boolean;
+    mode: 'add' | 'edit';
+    shift: ShiftMeta | null;
+  }>({ isOpen: false, mode: 'add', shift: null });
 
   const users = useMemo(() => storageService.getUsers(), [dataVersion]);
   const teams = useMemo(() => storageService.getTeams().filter(t => t.type === 'PETUGAS'), [dataVersion]);
@@ -30,6 +38,12 @@ export const AdminDashboard: React.FC = () => {
   const senadaAssignments = useMemo(() => storageService.getSenadaAssignments(), [dataVersion]);
   const notifications = useMemo(() => storageService.getNotifications(), [dataVersion]);
   const shiftDefinitions = useMemo(() => storageService.getShiftDefinitions(), [dataVersion]);
+
+  const scheduleMap = useMemo(() => {
+    const map = new Map<string, ScheduleEntry>();
+    schedules.forEach(s => map.set(`${s.userId}__${s.date}`, s));
+    return map;
+  }, [schedules]);
 
   // Metrics
   const totalUsers = users.length;
@@ -647,7 +661,7 @@ export const AdminDashboard: React.FC = () => {
 
                     {/* Day Cells */}
                     {tlDates.map(col => {
-                      const entry = schedules.find(s => s.userId === tl.id && s.date === col.dateStr);
+                      const entry = scheduleMap.get(`${tl.id}__${col.dateStr}`);
                       const shiftCode = entry?.shiftCode || 'P1';
                       const meta = shiftDefinitions[shiftCode] || storageService.getShiftMeta(shiftCode);
 
@@ -690,7 +704,7 @@ export const AdminDashboard: React.FC = () => {
                         type="button"
                         onClick={() => {
                           const todayDate = new Date().toISOString().split('T')[0];
-                          const todayEntry = schedules.find(s => s.userId === tl.id && s.date === todayDate);
+                          const todayEntry = scheduleMap.get(`${tl.id}__${todayDate}`);
                           setEditingTlCell({
                             userId: tl.id,
                             userName: tl.name,
@@ -926,6 +940,71 @@ export const AdminDashboard: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Referensi Kode Shift & Jam Kerja Dinas (Terbaru) - Kelola & Ubah Warna */}
+      <div className="bg-white p-5 rounded-2xl border border-slate-100 shadow-xs space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+          <div>
+            <h3 className="text-sm font-bold text-slate-800 flex items-center gap-2">
+              <Palette className="w-4 h-4 text-indigo-600" />
+              <span>Referensi Kode Shift &amp; Jam Kerja Dinas (Terbaru)</span>
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Tambahkan kode shift baru atau klik salah satu badge untuk mengubah warna, jam kerja, dan keterangan.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShiftModalState({ isOpen: true, mode: 'add', shift: null })}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-xs transition shrink-0 cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Tambah Kode Shift</span>
+          </button>
+        </div>
+
+        <div className="flex flex-wrap gap-2 text-xs">
+          {Object.entries(shiftDefinitions).map(([code, meta]) => (
+            <button
+              key={code}
+              type="button"
+              onClick={() => setShiftModalState({ isOpen: true, mode: 'edit', shift: meta })}
+              title={`Klik untuk mengedit nama, jam kerja, atau warna shift ${code}`}
+              className="group inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border font-medium bg-white shadow-2xs transition hover:scale-[1.03] hover:ring-2 hover:ring-indigo-400/40 cursor-pointer"
+              style={{ borderColor: meta.hexBg ? `${meta.hexBg}99` : '#cbd5e1' }}
+            >
+              <span
+                className="min-w-[26px] h-5 px-1 rounded flex items-center justify-center font-black text-[10px]"
+                style={{ backgroundColor: meta.hexBg, color: meta.hexText }}
+              >
+                {code}
+              </span>
+              <span className="text-[11px] text-slate-700 font-semibold">{meta.name}</span>
+              {meta.startTime && meta.endTime && (
+                <span className="text-[10px] text-slate-500 font-mono">
+                  {meta.startTime}-{meta.endTime}
+                </span>
+              )}
+              <span className="text-[9px] text-slate-400 font-mono px-1 rounded bg-slate-100">
+                {meta.category}
+              </span>
+              <Edit2 className="w-3 h-3 text-indigo-400 opacity-0 group-hover:opacity-100 transition-opacity" />
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Modal: Tambah / Edit Referensi Kode Shift & Warna */}
+      <ShiftReferenceModal
+        isOpen={shiftModalState.isOpen}
+        onClose={() => setShiftModalState(prev => ({ ...prev, isOpen: false }))}
+        mode={shiftModalState.mode}
+        initialShift={shiftModalState.shift}
+        actorName={currentUser?.name}
+        actorRole={currentUser?.role}
+        onSaved={() => refreshData()}
+        onNotify={(msg, type) => addToast(msg, type)}
+      />
     </div>
   );
 };

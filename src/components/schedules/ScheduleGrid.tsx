@@ -3,7 +3,7 @@ import { useAuth } from '../../context/AuthContext';
 import { storageService } from '../../services/storage';
 import {
   ScheduleEntry, BaselineScheduleEntry, User, ShiftRequirement,
-  ScheduleCategory, ShiftCode
+  ScheduleCategory, ShiftCode, ShiftMeta
 } from '../../types';
 import {
   SHIFT_DEFINITIONS, MONTH_NAMES_ID, DAY_NAMES_ID,
@@ -16,11 +16,12 @@ import {
   Calendar, ChevronLeft, ChevronRight, Download, Upload,
   Printer, Copy, FileText, Check, AlertTriangle, Layers,
   Search, SlidersHorizontal, RefreshCw, Plus, Trash2, Eye,
-  History, KeyRound
+  History, KeyRound, Edit2, Loader2
 } from 'lucide-react';
 import { Modal } from '../ui/Modal';
 import { ScheduleHistoryModal } from './ScheduleHistoryModal';
 import { AdminLoginModal } from '../auth/AdminLoginModal';
+import { ShiftReferenceModal } from '../settings/ShiftReferenceModal';
 
 export const ScheduleGrid: React.FC = () => {
   const { currentUser, addToast, refreshData, dataVersion } = useAuth();
@@ -67,15 +68,31 @@ export const ScheduleGrid: React.FC = () => {
     setRequirementsState(storageService.getShiftRequirements());
   }, [dataVersion]);
 
-  // Custom Shift input modal state
-  const [isCustomShiftModalOpen, setIsCustomShiftModalOpen] = useState(false);
-  const [customShiftCode, setCustomShiftCode] = useState('');
-  const [customShiftName, setCustomShiftName] = useState('');
+  // Shift Reference add/edit modal state
+  const [shiftModalState, setShiftModalState] = useState<{
+    isOpen: boolean;
+    mode: 'add' | 'edit';
+    shift: ShiftMeta | null;
+    applyToActiveCell?: boolean;
+  }>({
+    isOpen: false,
+    mode: 'add',
+    shift: null,
+    applyToActiveCell: false,
+  });
+
+  // Confirmation modals & async loading flags (no native window.confirm, non-blocking UI)
+  const [isResetModalOpen, setIsResetModalOpen] = useState(false);
+  const [isResettingMonth, setIsResettingMonth] = useState(false);
+  const [isRestoreBaselineModalOpen, setIsRestoreBaselineModalOpen] = useState(false);
+  const [isRestoringBaseline, setIsRestoringBaseline] = useState(false);
+  const [isBulkSubmitting, setIsBulkSubmitting] = useState(false);
 
   // Excel Import modal state
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [importFile, setImportFile] = useState<File | null>(null);
   const [importPreview, setImportPreview] = useState<any | null>(null);
+  const [isParsingExcel, setIsParsingExcel] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
 
   // Data from storage (live synced via dataVersion)
@@ -84,6 +101,25 @@ export const ScheduleGrid: React.FC = () => {
   const schedules = useMemo(() => storageService.getSchedules(), [dataVersion]);
   const baselineSchedules = useMemo(() => storageService.getBaselineSchedules(), [dataVersion]);
   const shiftDefinitions = useMemo(() => storageService.getShiftDefinitions(), [dataVersion]);
+
+  // O(1) lookup maps to prevent O(users * days * schedules) render lag
+  const scheduleMap = useMemo(() => {
+    const map = new Map<string, ScheduleEntry>();
+    schedules.forEach(s => map.set(`${s.userId}__${s.date}`, s));
+    return map;
+  }, [schedules]);
+
+  const baselineMap = useMemo(() => {
+    const map = new Map<string, BaselineScheduleEntry>();
+    baselineSchedules.forEach(b => map.set(`${b.userId}__${b.date}`, b));
+    return map;
+  }, [baselineSchedules]);
+
+  const userByNppMap = useMemo(() => {
+    const map = new Map<string, User>();
+    allUsers.forEach(u => map.set(u.npp.toLowerCase(), u));
+    return map;
+  }, [allUsers]);
 
   // Days in selected month
   const daysInMonth = useMemo(() => {
@@ -133,22 +169,24 @@ export const ScheduleGrid: React.FC = () => {
     return `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
   };
 
-  // Cell shift code getter based on viewMode
+  // Cell shift code getter based on viewMode (O(1) Map lookup)
   const getCellShift = (userId: string, day: number): string => {
     const dateStr = getDateStr(day);
+    const key = `${userId}__${dateStr}`;
     if (viewMode === 'BASELINE') {
-      const base = baselineSchedules.find(b => b.userId === userId && b.date === dateStr);
+      const base = baselineMap.get(key);
       return base ? base.shiftCode : 'X';
     }
-    const act = schedules.find(s => s.userId === userId && s.date === dateStr);
+    const act = scheduleMap.get(key);
     return act ? act.shiftCode : 'X';
   };
 
-  // Check if a cell is modified compared to baseline
+  // Check if a cell is modified compared to baseline (O(1) Map lookup)
   const isCellModified = (userId: string, day: number): boolean => {
     const dateStr = getDateStr(day);
-    const act = schedules.find(s => s.userId === userId && s.date === dateStr);
-    const base = baselineSchedules.find(b => b.userId === userId && b.date === dateStr);
+    const key = `${userId}__${dateStr}`;
+    const act = scheduleMap.get(key);
+    const base = baselineMap.get(key);
     if (!act || !base) return false;
     return act.shiftCode !== base.shiftCode;
   };
@@ -237,99 +275,166 @@ export const ScheduleGrid: React.FC = () => {
     addToast('Jadwal berhasil diperbarui!', 'success');
   };
 
-  // Bulk input execute
-  const handleBulkInput = () => {
-    if (!bulkUserId || !currentUser) return;
+  // Bulk input execute (single batched write, non-blocking)
+  const handleBulkInput = async () => {
+    if (!bulkUserId || !currentUser || isBulkSubmitting) return;
     const targetUser = allUsers.find(u => u.id === bulkUserId);
     if (!targetUser) return;
 
-    for (let d = bulkStartDay; d <= bulkEndDay; d++) {
-      const dateStr = getDateStr(d);
-      storageService.updateScheduleCell(
-        targetUser.id,
-        dateStr,
-        bulkShiftCode,
-        scheduleCategory,
-        currentUser.id
-      );
+    const startDay = Math.max(1, Math.min(bulkStartDay, bulkEndDay));
+    const endDay = Math.min(daysInMonth, Math.max(bulkStartDay, bulkEndDay));
+
+    setIsBulkSubmitting(true);
+    try {
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      const updates: Array<{ userId: string; date: string; shiftCode: string; scheduleType: ScheduleCategory }> = [];
+      for (let d = startDay; d <= endDay; d++) {
+        updates.push({
+          userId: targetUser.id,
+          date: getDateStr(d),
+          shiftCode: bulkShiftCode,
+          scheduleType: scheduleCategory,
+        });
+      }
+
+      const { changedCount } = storageService.batchUpdateSchedules(updates, currentUser.id, {
+        type: 'BULK_ADMIN',
+        title: 'Bulk Input Jadwal Dinas',
+        message: `Jadwal ${targetUser.name} tanggal ${startDay}-${endDay} (${MONTH_NAMES_ID[month]} ${year}) diubah menjadi [${bulkShiftCode}].`,
+        notes: `Pengisian masal jadwal ${targetUser.name} tgl ${startDay}-${endDay} menjadi ${bulkShiftCode}`,
+        syncSenada: scheduleCategory === 'PETUGAS',
+      });
+
+      storageService.addAuditLog({
+        userId: currentUser.id,
+        userName: currentUser.name,
+        userRole: currentUser.role,
+        action: 'Bulk Input Jadwal',
+        module: 'Sistem Jadwal',
+        notes: `Pengisian masal jadwal ${targetUser.name} tgl ${startDay}-${endDay} menjadi ${bulkShiftCode} (${changedCount} sel diperbarui)`,
+      });
+
+      setIsBulkModalOpen(false);
+      refreshData();
+      addToast(`Berhasil menerapkan jadwal masal (${changedCount} sel diperbarui) untuk ${targetUser.name}!`, 'success');
+    } finally {
+      setIsBulkSubmitting(false);
     }
-
-    storageService.addAuditLog({
-      userId: currentUser.id,
-      userName: currentUser.name,
-      userRole: currentUser.role,
-      action: 'Bulk Input Jadwal',
-      module: 'Sistem Jadwal',
-      notes: `Pengisian masal jadwal ${targetUser.name} tgl ${bulkStartDay}-${bulkEndDay} menjadi ${bulkShiftCode}`,
-    });
-
-    setIsBulkModalOpen(false);
-    refreshData();
-    addToast(`Berhasil menerapkan jadwal masal untuk ${targetUser.name}!`, 'success');
   };
 
-  // Clear month schedule for selected users
+  // Clear month schedule for selected category (single batched write via React confirmation modal)
   const handleClearSchedules = () => {
-    if (!window.confirm(`Apakah Anda yakin ingin mengosongkan (set Libur X) jadwal ${scheduleCategory} pada bulan ini?`)) {
-      return;
+    if (!currentUser) return;
+    setIsResetModalOpen(true);
+  };
+
+  const handleConfirmResetMonth = async () => {
+    if (!currentUser || isResettingMonth) return;
+    setIsResettingMonth(true);
+    try {
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      const updates: Array<{ userId: string; date: string; shiftCode: string; scheduleType: ScheduleCategory }> = [];
+      for (let i = 0; i < categoryUsers.length; i++) {
+        const u = categoryUsers[i];
+        for (let d = 1; d <= daysInMonth; d++) {
+          updates.push({
+            userId: u.id,
+            date: getDateStr(d),
+            shiftCode: 'X',
+            scheduleType: scheduleCategory,
+          });
+        }
+      }
+
+      const { changedCount } = storageService.batchUpdateSchedules(updates, currentUser.id, {
+        type: 'BULK_ADMIN',
+        title: 'Reset Jadwal Bulanan',
+        message: `Jadwal ${scheduleCategory} bulan ${MONTH_NAMES_ID[month]} ${year} direset ke Libur (X) sebanyak {count} sel.`,
+        notes: `Reset jadwal ${scheduleCategory} ${MONTH_NAMES_ID[month]} ${year} ke Libur (X) ({count} sel berubah)`,
+        syncSenada: scheduleCategory === 'PETUGAS',
+      });
+
+      storageService.addAuditLog({
+        userId: currentUser.id,
+        userName: currentUser.name,
+        userRole: currentUser.role,
+        action: 'Reset Jadwal Bulan Ini',
+        module: 'Sistem Jadwal',
+        notes: `Reset ${scheduleCategory} bulan ${MONTH_NAMES_ID[month]} ${year} ke Libur (X): ${changedCount} sel diperbarui.`,
+      });
+
+      setIsResetModalOpen(false);
+      refreshData();
+      addToast(
+        changedCount > 0
+          ? `Jadwal bulan ini berhasil direset ke Libur (X) (${changedCount} sel diperbarui).`
+          : 'Semua jadwal bulan ini sudah berstatus Libur (X).',
+        'info'
+      );
+    } finally {
+      setIsResettingMonth(false);
     }
-    categoryUsers.forEach(u => {
-      for (let d = 1; d <= daysInMonth; d++) {
-        const dateStr = getDateStr(d);
-        storageService.updateScheduleCell(u.id, dateStr, 'X', scheduleCategory, currentUser!.id);
-      }
-    });
-    refreshData();
-    addToast('Jadwal bulan ini berhasil direset ke Libur (X).', 'info');
   };
 
-  // Duplicate baseline to active
+  // Duplicate baseline to active (O(N) using Map + React confirmation modal)
   const handleRestoreFromBaseline = () => {
-    if (!window.confirm('Kembalikan Jadwal Aktif persis sesuai JADWAL AWAL?')) return;
-    const baseList = storageService.getBaselineSchedules();
-    const currentScheds = storageService.getSchedules();
-
-    baseList.forEach(base => {
-      const idx = currentScheds.findIndex(s => s.userId === base.userId && s.date === base.date);
-      if (idx >= 0) {
-        currentScheds[idx].shiftCode = base.shiftCode;
-      }
-    });
-
-    storageService.saveSchedules(currentScheds);
-    refreshData();
-    addToast('Jadwal Aktif berhasil disinkronkan kembali dengan Jadwal Awal.', 'success');
+    setIsRestoreBaselineModalOpen(true);
   };
 
-  // Save current active schedule as baseline
-  const handleSaveAsBaseline = () => {
-    if (!window.confirm('Simpan kondisi jadwal saat ini sebagai JADWAL AWAL (Baseline)?')) return;
-    const active = storageService.getSchedules();
-    const newBaselines: BaselineScheduleEntry[] = active.map(s => ({
-      id: `base-${s.userId}-${s.date}`,
-      userId: s.userId,
-      date: s.date,
-      shiftCode: s.shiftCode,
-      scheduleType: s.scheduleType,
-      createdAt: new Date().toISOString(),
-    }));
-    storageService.saveBaselineSchedules(newBaselines);
-    refreshData();
-    addToast('Jadwal Awal (Baseline) berhasil diperbarui!', 'success');
+  const handleConfirmRestoreBaseline = async () => {
+    if (!currentUser || isRestoringBaseline) return;
+    setIsRestoringBaseline(true);
+    try {
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      const baseList = storageService.getBaselineSchedules();
+      const updates: Array<{ userId: string; date: string; shiftCode: string; scheduleType: ScheduleCategory }> =
+        baseList.map(base => ({
+          userId: base.userId,
+          date: base.date,
+          shiftCode: base.shiftCode,
+          scheduleType: base.scheduleType,
+        }));
+
+      const { changedCount } = storageService.batchUpdateSchedules(updates, currentUser.id, {
+        type: 'BULK_ADMIN',
+        title: 'Pemulihan Baseline Jadwal',
+        message: 'Jadwal aktif disinkronkan kembali dengan Jadwal Awal ({count} sel berubah).',
+        notes: 'Restore jadwal dari baseline ({count} sel diperbarui)',
+        syncSenada: true,
+      });
+
+      setIsRestoreBaselineModalOpen(false);
+      refreshData();
+      addToast(
+        changedCount > 0
+          ? `Jadwal Aktif berhasil disinkronkan kembali dengan Jadwal Awal (${changedCount} sel berubah).`
+          : 'Jadwal Aktif sudah sesuai dengan Jadwal Awal.',
+        'success'
+      );
+    } finally {
+      setIsRestoringBaseline(false);
+    }
   };
 
   // Shift requirements calculation per day or monthly average
   const shiftRequirements = useMemo(() => storageService.getShiftRequirements(), [dataVersion]);
   const coreShifts = ['P1', 'P2', 'P3', 'P4', 'P5'];
 
-  // Calculate actual person count per shift for today
+  // Calculate actual person count per shift for today in a single pass
   const todayDateStr = getDateStr(new Date().getDate());
   const dailyShiftStats = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (let i = 0; i < schedules.length; i++) {
+      const s = schedules[i];
+      if (s.date !== todayDateStr) continue;
+      counts.set(s.shiftCode, (counts.get(s.shiftCode) || 0) + 1);
+    }
     return coreShifts.map(code => {
       const req = shiftRequirements.find(r => r.shiftCode === code)?.requiredCount || 2;
-      const actual = schedules.filter(
-        s => s.date === todayDateStr && (s.shiftCode === code || s.shiftCode === `${code}A`)
-      ).length;
+      const actual = (counts.get(code) || 0) + (counts.get(`${code}A`) || 0);
       const diff = actual - req;
       let status: 'Terpenuhi' | 'Kurang' | 'Lebih' = 'Terpenuhi';
       if (diff < 0) status = 'Kurang';
@@ -350,52 +455,78 @@ export const ScheduleGrid: React.FC = () => {
     addToast('File Excel jadwal berhasil diunduh.', 'success');
   };
 
-  // Excel Import Handler
+  // Excel Import Handler (with parsing spinner and O(N) batched save)
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files[0]) {
-      const file = e.target.files[0];
-      setImportFile(file);
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImportFile(file);
+    setImportPreview(null);
+    setIsParsingExcel(true);
 
+    try {
+      await new Promise(resolve => setTimeout(resolve, 0));
       const validNpps = new Set(allUsers.filter(u => u.status === 'Aktif').map(u => u.npp.toLowerCase()));
       const validShifts = new Set(Object.keys(shiftDefinitions));
 
       const result = await parseScheduleExcel(file, validNpps, validShifts, year, month);
       setImportPreview(result);
+    } catch (err: any) {
+      addToast(`Gagal membaca file Excel: ${err?.message || 'Format berkas tidak valid'}`, 'error');
+      setImportFile(null);
+    } finally {
+      setIsParsingExcel(false);
     }
   };
 
-  const handleConfirmImport = () => {
-    if (!importPreview || !currentUser) return;
+  const handleConfirmImport = async () => {
+    if (!importPreview || !currentUser || isImporting) return;
     setIsImporting(true);
 
-    importPreview.importedEntries.forEach((entry: { npp: string; date: string; shiftCode: string }) => {
-      const targetUser = allUsers.find(u => u.npp.toLowerCase() === entry.npp.toLowerCase());
-      if (targetUser) {
-        storageService.updateScheduleCell(
-          targetUser.id,
-          entry.date,
-          entry.shiftCode,
-          scheduleCategory,
-          currentUser.id
-        );
+    try {
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      const validEntries = importPreview.importedEntries as Array<{ npp: string; date: string; shiftCode: string }>;
+      const updates: Array<{ userId: string; date: string; shiftCode: string; scheduleType: ScheduleCategory }> = [];
+
+      for (let i = 0; i < validEntries.length; i++) {
+        const entry = validEntries[i];
+        const targetUser = userByNppMap.get(entry.npp.toLowerCase());
+        if (targetUser) {
+          updates.push({
+            userId: targetUser.id,
+            date: entry.date,
+            shiftCode: entry.shiftCode,
+            scheduleType: scheduleCategory,
+          });
+        }
       }
-    });
 
-    storageService.addAuditLog({
-      userId: currentUser.id,
-      userName: currentUser.name,
-      userRole: currentUser.role,
-      action: 'Import Excel Jadwal',
-      module: 'Sistem Jadwal',
-      notes: `Import berhasil: ${importPreview.validCount} entri jadwal diperbarui.`,
-    });
+      const { changedCount } = storageService.batchUpdateSchedules(updates, currentUser.id, {
+        type: 'BULK_ADMIN',
+        title: 'Import Jadwal dari Excel',
+        message: `Import jadwal ${scheduleCategory} bulan ${MONTH_NAMES_ID[month]} ${year} selesai ({count} sel diperbarui dari ${updates.length} entri).`,
+        notes: `Import Excel ${importFile?.name || ''}: {count} sel berubah dari ${updates.length} entri valid.`,
+        syncSenada: scheduleCategory === 'PETUGAS',
+      });
 
-    setIsImporting(false);
-    setIsImportModalOpen(false);
-    setImportFile(null);
-    setImportPreview(null);
-    refreshData();
-    addToast(`Berhasil mengimpor ${importPreview.validCount} jadwal dari Excel!`, 'success');
+      storageService.addAuditLog({
+        userId: currentUser.id,
+        userName: currentUser.name,
+        userRole: currentUser.role,
+        action: 'Import Excel Jadwal',
+        module: 'Sistem Jadwal',
+        notes: `Import berhasil: ${updates.length} entri valid (${changedCount} sel diperbarui).`,
+      });
+
+      const totalCount = updates.length;
+      setIsImportModalOpen(false);
+      setImportFile(null);
+      setImportPreview(null);
+      refreshData();
+      addToast(`Berhasil mengimpor ${totalCount} entri jadwal (${changedCount} sel diperbarui)!`, 'success');
+    } finally {
+      setIsImporting(false);
+    }
   };
 
   // Print Handler
@@ -619,27 +750,74 @@ export const ScheduleGrid: React.FC = () => {
 
       {/* Legend Badges */}
       <div className="bg-white p-4 rounded-2xl border border-slate-100 shadow-xs">
-        <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-2.5 flex items-center justify-between">
+        <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-2.5 flex flex-wrap items-center justify-between gap-2">
           <span>Keterangan Kode Sift &amp; Status (Legend):</span>
-          <span className="text-[10px] font-normal text-slate-500">
-            {isAdmin && viewMode === 'ACTIVE' ? 'Klik sel jadwal untuk mengubah kode shift secara langsung.' : ''}
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="text-[10px] font-normal text-slate-500 normal-case">
+              {isAdmin && viewMode === 'ACTIVE'
+                ? 'Klik badge untuk ubah warna/jam shift, klik sel jadwal untuk mengganti kode.'
+                : ''}
+            </span>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() =>
+                  setShiftModalState({ isOpen: true, mode: 'add', shift: null, applyToActiveCell: false })
+                }
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 text-[10px] font-bold normal-case transition"
+              >
+                <Plus className="w-3 h-3" />
+                <span>Tambah Kode Shift</span>
+              </button>
+            )}
+          </div>
         </div>
         <div className="flex flex-wrap gap-2 text-xs">
-          {Object.entries(shiftDefinitions).map(([code, meta]) => (
-            <div
-              key={code}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-medium shadow-2xs"
-              style={{
-                backgroundColor: meta.hexBg || undefined,
-                color: meta.hexText || undefined,
-                borderColor: meta.hexBg ? `${meta.hexBg}99` : '#cbd5e1',
-              }}
-            >
-              <span className="font-extrabold">{code}</span>
-              <span className="text-[11px] opacity-90">= {meta.name}</span>
-            </div>
-          ))}
+          {Object.entries(shiftDefinitions).map(([code, meta]) =>
+            isAdmin ? (
+              <button
+                key={code}
+                type="button"
+                onClick={() =>
+                  setShiftModalState({ isOpen: true, mode: 'edit', shift: meta, applyToActiveCell: false })
+                }
+                title={`Klik untuk mengedit nama, jam kerja, atau warna shift ${code}`}
+                className="group inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-medium shadow-2xs transition hover:scale-[1.03] hover:ring-2 hover:ring-indigo-400/50 cursor-pointer"
+                style={{
+                  backgroundColor: meta.hexBg || undefined,
+                  color: meta.hexText || undefined,
+                  borderColor: meta.hexBg ? `${meta.hexBg}99` : '#cbd5e1',
+                }}
+              >
+                <span className="font-extrabold">{code}</span>
+                <span className="text-[11px] opacity-90">= {meta.name}</span>
+                {meta.startTime && meta.endTime && (
+                  <span className="text-[10px] opacity-75 font-mono">
+                    ({meta.startTime}-{meta.endTime})
+                  </span>
+                )}
+                <Edit2 className="w-3 h-3 opacity-0 group-hover:opacity-80 transition-opacity ml-0.5" />
+              </button>
+            ) : (
+              <div
+                key={code}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-medium shadow-2xs"
+                style={{
+                  backgroundColor: meta.hexBg || undefined,
+                  color: meta.hexText || undefined,
+                  borderColor: meta.hexBg ? `${meta.hexBg}99` : '#cbd5e1',
+                }}
+              >
+                <span className="font-extrabold">{code}</span>
+                <span className="text-[11px] opacity-90">= {meta.name}</span>
+                {meta.startTime && meta.endTime && (
+                  <span className="text-[10px] opacity-75 font-mono">
+                    ({meta.startTime}-{meta.endTime})
+                  </span>
+                )}
+              </div>
+            )
+          )}
         </div>
       </div>
 
@@ -863,7 +1041,9 @@ export const ScheduleGrid: React.FC = () => {
               <div className="pt-2 border-t border-slate-100 flex justify-between items-center">
                 <button
                   type="button"
-                  onClick={() => setIsCustomShiftModalOpen(true)}
+                  onClick={() =>
+                    setShiftModalState({ isOpen: true, mode: 'add', shift: null, applyToActiveCell: true })
+                  }
                   className="text-xs font-bold text-indigo-600 hover:text-indigo-800"
                 >
                   + Kode Custom...
@@ -1064,10 +1244,11 @@ export const ScheduleGrid: React.FC = () => {
             <button
               type="button"
               onClick={handleBulkInput}
-              disabled={!bulkUserId}
-              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold shadow-sm disabled:opacity-50"
+              disabled={!bulkUserId || isBulkSubmitting}
+              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold shadow-sm disabled:opacity-50 inline-flex items-center gap-1.5"
             >
-              Terapkan Jadwal Masal
+              {isBulkSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>{isBulkSubmitting ? 'Menerapkan...' : 'Terapkan Jadwal Masal'}</span>
             </button>
           </div>
         </div>
@@ -1131,79 +1312,12 @@ export const ScheduleGrid: React.FC = () => {
         </div>
       </Modal>
 
-      {/* Modal: Custom Shift */}
-      <Modal
-        isOpen={isCustomShiftModalOpen}
-        onClose={() => setIsCustomShiftModalOpen(false)}
-        title="Input Kode Shift Kustom"
-        maxWidth="sm"
-      >
-        <div className="space-y-4 text-xs">
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">Kode Sift Baru *</label>
-            <input
-              type="text"
-              value={customShiftCode}
-              onChange={e => setCustomShiftCode(e.target.value.toUpperCase())}
-              placeholder="Contoh: CS1"
-              maxLength={4}
-              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono font-bold"
-            />
-          </div>
-
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">Nama / Keterangan Sift *</label>
-            <input
-              type="text"
-              value={customShiftName}
-              onChange={e => setCustomShiftName(e.target.value)}
-              placeholder="Contoh: Khusus Pengawalan Proyek"
-              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
-            />
-          </div>
-
-          <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setIsCustomShiftModalOpen(false)}
-              className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-medium"
-            >
-              Batal
-            </button>
-            <button
-              type="button"
-              disabled={!customShiftCode.trim()}
-              onClick={() => {
-                const upperCode = customShiftCode.trim().toUpperCase();
-                storageService.addShiftDefinition(
-                  {
-                    code: upperCode,
-                    name: customShiftName.trim() || `Shift Khusus ${upperCode}`,
-                    category: 'Custom',
-                    colorBg: 'bg-amber-100',
-                    colorText: 'text-amber-900',
-                    colorBorder: 'border-amber-300',
-                    hexBg: '#fef3c7',
-                    hexText: '#78350f',
-                  },
-                  currentUser?.name,
-                  currentUser?.role
-                );
-                handleSetShift(upperCode);
-                setIsCustomShiftModalOpen(false);
-              }}
-              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold shadow-sm"
-            >
-              Gunakan Kode
-            </button>
-          </div>
-        </div>
-      </Modal>
-
       {/* Modal: Import Excel */}
       <Modal
         isOpen={isImportModalOpen}
-        onClose={() => setIsImportModalOpen(false)}
+        onClose={() => {
+          if (!isImporting && !isParsingExcel) setIsImportModalOpen(false);
+        }}
         title="Import Jadwal dari Excel (.xlsx)"
         maxWidth="lg"
       >
@@ -1232,13 +1346,21 @@ export const ScheduleGrid: React.FC = () => {
             <input
               type="file"
               accept=".xlsx, .xls, .csv"
+              disabled={isParsingExcel || isImporting}
               onChange={handleFileChange}
               className="w-full p-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
             />
           </div>
 
+          {isParsingExcel && (
+            <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-100 flex items-center gap-2 text-indigo-700 font-semibold">
+              <Loader2 className="w-4 h-4 animate-spin" />
+              <span>Membaca dan memvalidasi berkas Excel...</span>
+            </div>
+          )}
+
           {/* Validation & Preview Result */}
-          {importPreview && (
+          {importPreview && !isParsingExcel && (
             <div className="space-y-3 pt-2">
               <div className="flex items-center justify-between p-3 rounded-xl bg-indigo-50 border border-indigo-100">
                 <span className="font-bold text-indigo-900">
@@ -1255,11 +1377,16 @@ export const ScheduleGrid: React.FC = () => {
                     <AlertTriangle className="w-3.5 h-3.5" />
                     <span>Daftar Kesalahan Baris:</span>
                   </div>
-                  {importPreview.errors.map((err: any, i: number) => (
+                  {importPreview.errors.slice(0, 100).map((err: any, i: number) => (
                     <div key={i} className="text-[11px]">
                       Baris {err.row} (NPP: {err.npp}): {err.message}
                     </div>
                   ))}
+                  {importPreview.errors.length > 100 && (
+                    <div className="text-[11px] font-bold pt-1 border-t border-rose-200">
+                      ...dan {importPreview.errors.length - 100} kesalahan lainnya.
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -1268,22 +1395,128 @@ export const ScheduleGrid: React.FC = () => {
           <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
             <button
               type="button"
+              disabled={isImporting || isParsingExcel}
               onClick={() => setIsImportModalOpen(false)}
-              className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-medium"
+              className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-medium disabled:opacity-50"
             >
               Batal
             </button>
             <button
               type="button"
-              disabled={!importPreview || importPreview.validCount === 0 || isImporting}
+              disabled={!importPreview || importPreview.validCount === 0 || isImporting || isParsingExcel}
               onClick={handleConfirmImport}
-              className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold shadow-sm disabled:opacity-50"
+              className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold shadow-sm disabled:opacity-50 inline-flex items-center gap-1.5"
             >
-              {isImporting ? 'Menyimpan...' : 'Konfirmasi & Simpan Jadwal'}
+              {isImporting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>{isImporting ? 'Menyimpan...' : 'Konfirmasi & Simpan Jadwal'}</span>
             </button>
           </div>
         </div>
       </Modal>
+
+      {/* Modal: Konfirmasi Reset Bulan Ini */}
+      <Modal
+        isOpen={isResetModalOpen}
+        onClose={() => {
+          if (!isResettingMonth) setIsResetModalOpen(false);
+        }}
+        title="Konfirmasi Reset Jadwal Bulan Ini"
+        maxWidth="sm"
+      >
+        <div className="space-y-4 text-xs">
+          <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 flex items-start gap-2.5">
+            <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-bold mb-1">
+                Reset seluruh jadwal {scheduleCategory} periode {MONTH_NAMES_ID[month]} {year}?
+              </div>
+              <p className="text-[11px] leading-relaxed">
+                Seluruh {categoryUsers.length} personil akan diatur menjadi <strong>Libur (X)</strong> selama {daysInMonth} hari pada bulan ini. Proses dilakukan sekaligus sehingga cepat dan tidak membuat browser macet.
+              </p>
+            </div>
+          </div>
+
+          <div className="pt-2 border-t border-slate-100 flex justify-end gap-2">
+            <button
+              type="button"
+              disabled={isResettingMonth}
+              onClick={() => setIsResetModalOpen(false)}
+              className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-medium disabled:opacity-50"
+            >
+              Batal
+            </button>
+            <button
+              type="button"
+              disabled={isResettingMonth}
+              onClick={handleConfirmResetMonth}
+              className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold shadow-sm disabled:opacity-50 inline-flex items-center gap-1.5"
+            >
+              {isResettingMonth && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>{isResettingMonth ? 'Mereset...' : 'Ya, Reset ke Libur (X)'}</span>
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Modal: Konfirmasi Kembalikan Baseline */}
+      <Modal
+        isOpen={isRestoreBaselineModalOpen}
+        onClose={() => {
+          if (!isRestoringBaseline) setIsRestoreBaselineModalOpen(false);
+        }}
+        title="Konfirmasi Kembalikan Baseline"
+        maxWidth="sm"
+      >
+        <div className="space-y-4 text-xs">
+          <div className="p-3.5 rounded-xl bg-purple-50 border border-purple-200 text-purple-900 flex items-start gap-2.5">
+            <AlertTriangle className="w-5 h-5 text-purple-600 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-bold mb-1">Kembalikan Jadwal Aktif sesuai JADWAL AWAL?</div>
+              <p className="text-[11px] leading-relaxed">
+                Seluruh jadwal aktif yang berbeda dari baseline akan disinkronkan kembali secara massal dalam satu proses.
+              </p>
+            </div>
+          </div>
+
+          <div className="pt-2 border-t border-slate-100 flex justify-end gap-2">
+            <button
+              type="button"
+              disabled={isRestoringBaseline}
+              onClick={() => setIsRestoreBaselineModalOpen(false)}
+              className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-medium disabled:opacity-50"
+            >
+              Batal
+            </button>
+            <button
+              type="button"
+              disabled={isRestoringBaseline}
+              onClick={handleConfirmRestoreBaseline}
+              className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl font-bold shadow-sm disabled:opacity-50 inline-flex items-center gap-1.5"
+            >
+              {isRestoringBaseline && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>{isRestoringBaseline ? 'Memulihkan...' : 'Ya, Kembalikan Baseline'}</span>
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Modal: Tambah / Edit Referensi Kode Shift & Warna */}
+      <ShiftReferenceModal
+        isOpen={shiftModalState.isOpen}
+        onClose={() => setShiftModalState(prev => ({ ...prev, isOpen: false }))}
+        mode={shiftModalState.mode}
+        initialShift={shiftModalState.shift}
+        actorName={currentUser?.name}
+        actorRole={currentUser?.role}
+        onSaved={(savedCode, action) => {
+          if (action === 'add' && shiftModalState.applyToActiveCell && activeCell) {
+            handleSetShift(savedCode);
+          } else {
+            refreshData();
+          }
+        }}
+        onNotify={(msg, type) => addToast(msg, type)}
+      />
 
       {/* Schedule History Modal */}
       <ScheduleHistoryModal

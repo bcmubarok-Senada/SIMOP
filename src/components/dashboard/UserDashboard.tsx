@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { storageService } from '../../services/storage';
 import { MONTH_NAMES_ID, DAY_NAMES_ID, SENADA_CATEGORIES } from '../../utils/constants';
+import { ScheduleEntry, SenadaAssignment } from '../../types';
 import {
   Calendar, Clock, CheckSquare, GraduationCap,
   Award, Bell, ArrowRight, ShieldCheck, Layers, FileText,
@@ -66,6 +67,19 @@ export const UserDashboard: React.FC = () => {
   const senadaAssignments = useMemo(() => storageService.getSenadaAssignments(), [dataVersion]);
   const shiftDefinitions = useMemo(() => storageService.getShiftDefinitions(), [dataVersion]);
 
+  // O(1) lookup maps for fast roster rendering and officer inspection
+  const scheduleMap = useMemo(() => {
+    const map = new Map<string, ScheduleEntry>();
+    schedules.forEach(s => map.set(`${s.userId}__${s.date}`, s));
+    return map;
+  }, [schedules]);
+
+  const senadaMap = useMemo(() => {
+    const map = new Map<string, SenadaAssignment>();
+    senadaAssignments.forEach(a => map.set(`${a.userId}__${a.date}`, a));
+    return map;
+  }, [senadaAssignments]);
+
   // Date calculation
   const today = useMemo(() => {
     const now = new Date();
@@ -95,9 +109,9 @@ export const UserDashboard: React.FC = () => {
 
   // Helper to compute today, tomorrow, next active duty, and today's Senada category for any officer
   const getOfficerOverview = (officerId: string) => {
-    const todaySched = schedules.find(s => s.userId === officerId && s.date === today) || null;
-    const tomorrowSched = schedules.find(s => s.userId === officerId && s.date === tomorrow) || null;
-    const senadaToday = senadaAssignments.find(s => s.userId === officerId && s.date === today) || null;
+    const todaySched = scheduleMap.get(`${officerId}__${today}`) || null;
+    const tomorrowSched = scheduleMap.get(`${officerId}__${tomorrow}`) || null;
+    const senadaToday = senadaMap.get(`${officerId}__${today}`) || null;
 
     const todayCode = todaySched ? todaySched.shiftCode : 'X';
     const tomorrowCode = tomorrowSched ? tomorrowSched.shiftCode : 'X';
@@ -136,7 +150,7 @@ export const UserDashboard: React.FC = () => {
   const activeOverview = useMemo(() => {
     if (!activeCardTarget) return null;
     return getOfficerOverview(activeCardTarget.id);
-  }, [activeCardTarget, schedules, senadaAssignments, shiftDefinitions, today, tomorrow]);
+  }, [activeCardTarget, scheduleMap, senadaMap, schedules, shiftDefinitions, today, tomorrow]);
 
   const detailModalOfficer = useMemo(() => {
     if (!detailModalOfficerId) return null;
@@ -146,7 +160,7 @@ export const UserDashboard: React.FC = () => {
   const detailModalOverview = useMemo(() => {
     if (!detailModalOfficer) return null;
     return getOfficerOverview(detailModalOfficer.id);
-  }, [detailModalOfficer, schedules, senadaAssignments, shiftDefinitions, today, tomorrow]);
+  }, [detailModalOfficer, scheduleMap, senadaMap, schedules, shiftDefinitions, today, tomorrow]);
 
   const handleSelectOfficer = (officerId: string) => {
     setSelectedOfficerId(officerId);
@@ -221,19 +235,19 @@ export const UserDashboard: React.FC = () => {
     return `${schedYear}-${String(schedMonth + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
   };
 
-  // Helper to fetch shift for user and day
+  // Helper to fetch shift for user and day (O(1) Map lookup)
   const getUserDayShift = (userId: string, day: number): string => {
     const dStr = getDateStr(day);
-    const entry = schedules.find(s => s.userId === userId && s.date === dStr);
+    const entry = scheduleMap.get(`${userId}__${dStr}`);
     return entry ? entry.shiftCode : 'X';
   };
 
-  // Roster grouped by shift for today
+  // Roster grouped by shift for today (O(1) Map lookup)
   const todayDutyGroups = useMemo(() => {
     const groups: Record<string, { shiftMeta: any; users: typeof allUsers }> = {};
 
     petugasUsers.forEach(u => {
-      const sEntry = schedules.find(s => s.userId === u.id && s.date === today);
+      const sEntry = scheduleMap.get(`${u.id}__${today}`);
       const code = sEntry ? sEntry.shiftCode : 'X';
       const meta = shiftDefinitions[code] || storageService.getShiftMeta(code);
 
@@ -247,7 +261,7 @@ export const UserDashboard: React.FC = () => {
     });
 
     return groups;
-  }, [petugasUsers, schedules, today, shiftDefinitions]);
+  }, [petugasUsers, scheduleMap, today, shiftDefinitions]);
 
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
@@ -974,7 +988,7 @@ export const UserDashboard: React.FC = () => {
           </div>
         )}
 
-        {/* EXPANDABLE DYNAMIC SHIFT LEGEND */}
+        {/* EXPANDABLE DYNAMIC SHIFT LEGEND (Read-Only on Petugas/Public Dashboard) */}
         {(showShiftLegend || scheduleViewTab === 'GRID') && (
           <div className="pt-3 border-t border-slate-100 space-y-2">
             <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
@@ -996,6 +1010,11 @@ export const UserDashboard: React.FC = () => {
                   <span className="text-[11px] text-slate-700">
                     {meta.name}
                   </span>
+                  {meta.startTime && meta.endTime && (
+                    <span className="text-[9px] text-slate-500 font-mono">
+                      {meta.startTime}-{meta.endTime}
+                    </span>
+                  )}
                   <span className="text-[9px] text-slate-400 font-mono px-1 rounded bg-slate-100">
                     {meta.category}
                   </span>
